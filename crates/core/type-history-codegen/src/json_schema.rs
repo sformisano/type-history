@@ -33,6 +33,9 @@ impl JsonSchemaDocument {
         let Some(root) = raw.as_object_mut() else {
             return Err(JsonSchemaError::at("", JsonSchemaErrorReason::NotAnObject));
         };
+        // A history's own document is identified by its `$id`, not as a nested
+        // version, as in `export_json_schema`.
+        root.remove(collections::VERSION_KEY);
         root.insert(
             "$schema".to_owned(),
             Value::String(Self::META_SCHEMA.to_owned()),
@@ -53,7 +56,7 @@ impl JsonSchemaDocument {
 
     /// Validate and write a resolved structural shape without discarding names.
     pub fn try_from_shape(shape: &SchemaShape, identity: &str) -> Result<Self, JsonSchemaError> {
-        validate::shape(shape, "")?;
+        validate::root(shape)?;
         let mut value = write_node(shape);
         let root = value.as_object_mut().expect("written nodes are objects");
         root.insert(
@@ -214,8 +217,8 @@ pub enum JsonSchemaErrorReason {
     /// A set membership declaration was malformed.
     #[error("`x-type-history-membership` must be a strict tree of nonempty IDs")]
     Membership,
-    /// A nested history identity was malformed or not on a record.
-    #[error("`x-type-history-version` must give a stable name and a positive version on a record")]
+    /// A nested history identity was malformed, not on a record, or at the document root.
+    #[error("`x-type-history-version` must give a valid stable name and a positive version on a record held inside another type")]
     NestedVersion,
     /// A profile ID was unknown or used the wrong primitive representation.
     #[error("`x-type-history-profile` must be recognized and match its declared JSON type")]

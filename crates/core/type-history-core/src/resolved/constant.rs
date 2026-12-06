@@ -118,6 +118,15 @@ impl ConstantShape {
         }
     }
 
+    /// The shape of a type's own document: a nested version's identity belongs
+    /// only to the containing value.
+    pub const fn root(&self) -> &Self {
+        match self {
+            Self::Version(_, value) => value,
+            shape => shape,
+        }
+    }
+
     pub fn schema(&self) -> SchemaShape {
         match self {
             Self::Bool => SchemaShape::Bool,
@@ -314,7 +323,7 @@ mod tests {
         SetMembership, StringValue, Tuple, TupleVariant, UnitVariant, Variant, Vector, WireNode,
         I128, I16, I32, I64, I8, U128, U16, U32, U64, U8,
     };
-    use super::ConstantShape;
+    use super::{ConstantShape, ConstantVersion};
     use crate::resolved::SchemaShape;
 
     struct Exact;
@@ -330,11 +339,33 @@ mod tests {
         values.push((T::SHAPE, T::schema()));
     }
 
+    type A = NameByte<b'a', NameEnd>;
+    type B = NameByte<b'b', NameEnd>;
+    type Fields = Item<Field<A, Optional<U32>>, Item<Field<B, Vector<U8>>, End>>;
+    type Narrow = Item<Field<A, U32>, End>;
+
+    /// A generated version as a field: its identity around its record.
+    macro_rules! version {
+        ($node:ident, $name:literal, $version:literal, $fields:ty) => {
+            struct $node;
+            impl WireNode for $node {
+                const SHAPE: ConstantShape = ConstantShape::Version(
+                    ConstantVersion {
+                        stable_name: $name,
+                        version: $version,
+                    },
+                    &<Record<$fields> as WireNode>::SHAPE,
+                );
+            }
+        };
+    }
+    version!(MoneyV1, "shop.money", 1, Fields);
+    version!(MoneyV2, "shop.money", 2, Fields);
+    version!(OtherV1, "shop.other", 1, Fields);
+    version!(MoneyV1Narrow, "shop.money", 1, Narrow);
+
     #[test]
     fn exact_constant_comparison_matches_every_runtime_constructor() {
-        type A = NameByte<b'a', NameEnd>;
-        type B = NameByte<b'b', NameEnd>;
-        type Fields = Item<Field<A, Optional<U32>>, Item<Field<B, Vector<U8>>, End>>;
         let mut values = Vec::new();
         macro_rules! nodes { ($($node:ty),* $(,)?) => { $(add::<$node>(&mut values);)* }; }
         nodes!(Bool,I8,I16,I32,I64,I128,U8,U16,U32,U64,U128,StringValue,
@@ -357,7 +388,11 @@ mod tests {
             Newtype<U32>, Newtype<Optional<U32>>,
             Record<Item<Field<A, Newtype<Optional<U32>>>, End>>,
             Record<Item<Field<A, Optional<U32>>, End>>,
-            Enumeration<Item<Variant<A, NewtypeVariant<Tuple<Item<U32,End>>>>,End>>);
+            Enumeration<Item<Variant<A, NewtypeVariant<Tuple<Item<U32,End>>>>,End>>,
+            MoneyV1, MoneyV2, OtherV1, MoneyV1Narrow, Record<Narrow>,
+            Optional<MoneyV1>, Vector<MoneyV1>, Newtype<MoneyV1>,
+            Enumeration<Item<Variant<A,NewtypeVariant<MoneyV1>>,End>>,
+            Enumeration<Item<Variant<A,NewtypeVariant<MoneyV2>>,End>>);
         for (constant, runtime) in &values {
             assert_eq!(constant.schema(), *runtime);
         }
@@ -366,5 +401,18 @@ mod tests {
                 assert_eq!(a.same(b), ar == br);
             }
         }
+    }
+
+    #[test]
+    fn a_root_shape_drops_only_the_outer_identity() {
+        const ROOT: &ConstantShape = MoneyV1::SHAPE.root();
+        assert!(ROOT.same(&Record::<Fields>::SHAPE));
+        assert!(!MoneyV1::SHAPE.same(&Record::<Fields>::SHAPE));
+        assert!(Record::<Fields>::SHAPE
+            .root()
+            .same(&Record::<Fields>::SHAPE));
+        assert!(Optional::<MoneyV1>::SHAPE
+            .root()
+            .same(&Optional::<MoneyV1>::SHAPE));
     }
 }

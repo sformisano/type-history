@@ -189,6 +189,17 @@ fn default_generation_keeps_native_traits_and_unconditional_frozen_guards() {
         .collect::<Vec<_>>();
     assert_eq!(checks.len(), 2);
     assert!(checks.iter().all(|item| item.attrs.is_empty()));
+    // One wire marker carries the identity; the version check compares its root.
+    assert!(file.items.iter().all(|item| !matches!(
+        item,
+        Item::Struct(item) if item.ident.to_string().ends_with("Record")
+    )));
+    let checks = checks
+        .iter()
+        .map(|item| item.to_token_stream().to_string())
+        .collect::<Vec<_>>();
+    assert!(checks[0].contains("Run the frontend history check for details"));
+    assert!(checks[1].contains(":: SHAPE . root () . same"));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Read-only captured authority checks with independent release protection.
 use super::LifecycleOps;
 use crate::check_report::{
-    self, CheckCode, CheckReport, Diagnostic, Location, Origin, PackageReport,
+    self, CheckCode, CheckReport, Diagnostic, DiagnosticCode, Location, Origin, PackageReport,
 };
 use crate::compiler_diagnostics::CompilerFailure;
 use crate::contract::ToolContract;
@@ -17,7 +17,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use type_history_codegen::diagnostics::{compare_shapes, PathSegment};
+use type_history_codegen::diagnostics::{compare_shapes, DifferenceCode, PathSegment};
 use type_history_codegen::ledger::{HistoryLedger, SchemaIdentity};
 
 #[cfg(test)]
@@ -269,13 +269,15 @@ fn execute_check_in<M: Clone + Eq + Serialize + DeserializeOwned>(
                     return Ok(());
                 }
             };
-            result.diagnostics.extend(compare_ledgers(
+            let mut findings = compare_ledgers(
                 &released,
                 &current,
                 true,
                 Some(file_location(&current_path)),
                 Some(file_location(path)),
-            )?);
+            )?;
+            explain_unrecorded(&mut findings, RELEASED_UNRECORDED);
+            result.diagnostics.extend(findings);
         }
         // Baseline findings do not suppress independent compiler observations.
         let package_options;
@@ -324,6 +326,10 @@ fn execute_check_in<M: Clone + Eq + Serialize + DeserializeOwned>(
             }
         };
         let mut differences = compare_ledgers(&current, &observed.ledger, false, None, None)?;
+        explain_unrecorded(
+            &mut differences,
+            &record_nested_hint(contract, &package.name),
+        );
         for difference in &mut differences {
             difference.location = source_location(difference, &observed.inventory, snapshot);
         }
@@ -352,6 +358,26 @@ fn execute_check_in<M: Clone + Eq + Serialize + DeserializeOwned>(
     }
     check_report::order(&mut result.diagnostics);
     result
+}
+
+const RELEASED_UNRECORDED: &str = "the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline";
+
+fn record_nested_hint(contract: &ToolContract, package: &str) -> String {
+    format!(
+        "the frozen entry predates recorded nested versions; run `cargo {} record-nested --package {package}`",
+        contract.command
+    )
+}
+
+/// Name the command that records a nested version, which the shared comparison cannot know.
+fn explain_unrecorded(findings: &mut [Diagnostic], hint: &str) {
+    let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
+    for finding in findings
+        .iter_mut()
+        .filter(|finding| finding.code == unrecorded)
+    {
+        finding.hint = hint.to_owned();
+    }
 }
 
 fn source_location<M>(

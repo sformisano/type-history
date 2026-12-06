@@ -193,6 +193,8 @@ pub fn field_impl_delegating_to(name: &Ident, inner: &Type, support: &TokenStrea
 }
 
 /// `JsonSchemaField` implementation for a record that derives `JsonSchema`.
+///
+/// Only a field records a nested history version; the type's own schema has none.
 pub fn field_impl_for_derived(name: &Ident, support: &TokenStream) -> TokenStream {
     let generator = format_ident!("__type_history_generator", span = Span::mixed_site());
     quote! {
@@ -200,7 +202,12 @@ pub fn field_impl_for_derived(name: &Ident, support: &TokenStream) -> TokenStrea
             fn json_schema(
                 #generator: &mut #support::schemars::SchemaGenerator,
             ) -> #support::schemars::Schema {
-                <#name as #support::schemars::JsonSchema>::json_schema(#generator)
+                let mut schema = <#name as #support::schemars::JsonSchema>::json_schema(#generator);
+                #support::apply_nested_version(
+                    &mut schema,
+                    &<<#name as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
+                );
+                schema
             }
         }
     }
@@ -208,7 +215,8 @@ pub fn field_impl_for_derived(name: &Ident, support: &TokenStream) -> TokenStrea
 
 #[cfg(test)]
 mod tests {
-    use super::{field_impl_delegating_to, tuple};
+    use super::{field_impl_delegating_to, field_impl_for_derived, record, tuple};
+    use crate::model::NamedField;
     use quote::{format_ident, quote};
     use syn::{parse_quote, Ident, Type};
 
@@ -233,5 +241,20 @@ mod tests {
 
         assert!(tokens.contains("impl support :: JsonSchemaField for Identifier"));
         assert!(tokens.contains("< String as support :: JsonSchemaField > :: json_schema"));
+    }
+
+    #[test]
+    fn only_the_field_contract_records_a_nested_version() {
+        let name: Ident = parse_quote!(MoneyV1);
+        let field = field_impl_for_derived(&name, &quote!(support)).to_string();
+        assert!(field.contains("support :: apply_nested_version"));
+        let fields = vec![NamedField {
+            name: parse_quote!(cents),
+            ty: parse_quote!(u64),
+            attributes: vec![],
+        }];
+        let own = record(&name, &fields, &quote!(support)).to_string();
+        assert!(own.contains("apply_named_presence"));
+        assert!(!own.contains("apply_nested_version"));
     }
 }

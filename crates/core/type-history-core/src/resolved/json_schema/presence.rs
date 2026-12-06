@@ -19,15 +19,29 @@ pub fn apply_named_presence(schema: &mut Schema, shape: &ConstantShape) {
     match shape {
         ConstantShape::Record(fields) => record(object, fields),
         ConstantShape::Enum(variants) => enumeration(object, variants),
-        ConstantShape::Version(identity, value) => {
-            let mut recorded = Map::new();
-            recorded.insert("stable_name".to_owned(), identity.stable_name.into());
-            recorded.insert("version".to_owned(), identity.version.into());
-            object.insert(VERSION_KEY.to_owned(), Value::Object(recorded));
+        // A type's own schema has no identity. A newtype around a nested
+        // version inherits one from its field, so remove it here.
+        ConstantShape::Version(_, value) => {
+            object.remove(VERSION_KEY);
             apply_named_presence(schema, value);
         }
         _ => {}
     }
+}
+
+/// Record a nested history version on the schema of a value held inside another type.
+///
+/// Field contracts call this; a type's own schema never carries the identity.
+#[doc(hidden)]
+pub fn apply_nested_version(schema: &mut Schema, shape: &ConstantShape) {
+    let (Some(object), ConstantShape::Version(identity, _)) = (schema.as_object_mut(), shape)
+    else {
+        return;
+    };
+    let mut recorded = Map::new();
+    recorded.insert("stable_name".to_owned(), identity.stable_name.into());
+    recorded.insert("version".to_owned(), identity.version.into());
+    object.insert(VERSION_KEY.to_owned(), Value::Object(recorded));
 }
 
 /// Keyword that records a nested history version in a schema document.
@@ -78,10 +92,11 @@ fn enumeration(object: &mut Map<String, Value>, variants: &ConstantVariants) {
 
 #[cfg(test)]
 mod tests {
-    use super::apply_named_presence;
+    use super::{apply_named_presence, apply_nested_version};
     use crate::resolved::{
-        ConstantFields, ConstantShape, ConstantVariant, ConstantVariants, End, Field, Item,
-        NameByte, NameEnd, Newtype, Optional, Record, WireFields, WireName, WireNode, U32,
+        ConstantFields, ConstantShape, ConstantVariant, ConstantVariants, ConstantVersion, End,
+        Field, Item, NameByte, NameEnd, Newtype, Optional, Record, WireFields, WireName, WireNode,
+        U32,
     };
     use serde_json::json;
 
@@ -129,5 +144,27 @@ mod tests {
         assert!(value["oneOf"][1]["properties"]["z"]
             .get("required")
             .is_none());
+    }
+
+    #[test]
+    fn only_a_field_schema_carries_the_nested_version() {
+        let money = ConstantShape::Version(
+            ConstantVersion {
+                stable_name: "shop.money",
+                version: 2,
+            },
+            &Record::<Fields>::SHAPE,
+        );
+        let identity = json!({"stable_name": "shop.money", "version": 2});
+        let mut field = schemars::json_schema!({"type": "object", "properties": {}});
+        apply_nested_version(&mut field, &money);
+        assert_eq!(field.as_value()["x-type-history-version"], identity);
+        // A newtype's own schema inherits the identity from its field; the root drops it.
+        apply_named_presence(&mut field, &money);
+        assert!(field.as_value().get("x-type-history-version").is_none());
+        assert_eq!(field.as_value()["required"], json!(["z"]));
+        let mut plain = schemars::json_schema!({"type": "object", "properties": {}});
+        apply_nested_version(&mut plain, &Record::<Fields>::SHAPE);
+        assert!(plain.as_value().get("x-type-history-version").is_none());
     }
 }

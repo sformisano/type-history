@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use type_history_core::resolved::{
     FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape,
 };
+use type_history_core::StableName;
 
 /// Read a normalized document into its structural shape.
 pub fn parse(value: &Value) -> Result<SchemaShape, JsonSchemaError> {
@@ -15,7 +16,14 @@ pub fn parse(value: &Value) -> Result<SchemaShape, JsonSchemaError> {
     let mut node = object.clone();
     node.remove("$schema");
     node.remove("$id");
-    parse_node(&node, "").map(SchemaShape::normalized)
+    match parse_node(&node, "")? {
+        // A document describes its own type, which has no nested identity.
+        SchemaShape::Version { .. } => Err(JsonSchemaError::at(
+            "",
+            JsonSchemaErrorReason::NestedVersion,
+        )),
+        shape => Ok(shape.normalized()),
+    }
 }
 
 const NODE_KEYWORDS: [&str; 18] = [
@@ -272,7 +280,9 @@ fn parse_object(
     let version = identity.get("version").and_then(Value::as_u64);
     let version = version.and_then(|version| u32::try_from(version).ok());
     match (stable_name, version) {
-        (Some(stable_name), Some(version)) if !stable_name.is_empty() && version > 0 => {
+        (Some(stable_name), Some(version))
+            if version > 0 && StableName::try_from(stable_name.to_owned()).is_ok() =>
+        {
             Ok(SchemaShape::Version {
                 stable_name: stable_name.to_owned(),
                 version,

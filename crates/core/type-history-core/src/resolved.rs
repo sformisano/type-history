@@ -23,7 +23,9 @@ pub use constant::{
     ConstantFields, ConstantItems, ConstantName, ConstantShape, ConstantVariant, ConstantVariants,
     ConstantVersion,
 };
-pub use json_schema::{apply_named_presence, export_json_schema, FieldSchema, JsonSchemaField};
+pub use json_schema::{
+    apply_named_presence, apply_nested_version, export_json_schema, FieldSchema, JsonSchemaField,
+};
 pub use membership::{ConstantMembership, Membership, SetMembership};
 pub use nodes::{Map, Newtype, Profile, Set, Tuple};
 pub use profile::{profile_schema, ProfileError, ProfileMarker, StorageProfile};
@@ -43,8 +45,13 @@ pub trait ResolvedSchema {
     type Wire: WireNode;
 
     /// Return the normalized runtime form of the selected wire schema.
+    ///
+    /// This is the type's own schema, so a nested version's identity is left out.
     fn resolved_wire_schema() -> SchemaShape {
-        Self::Wire::schema().normalized()
+        match Self::Wire::schema().normalized() {
+            SchemaShape::Version { value, .. } => *value,
+            shape => shape,
+        }
     }
 }
 
@@ -361,6 +368,43 @@ mod tests {
                     presence: FieldPresence::Required,
                     schema: SchemaShape::U64,
                 }],
+            }
+        );
+    }
+
+    #[test]
+    fn a_type_schema_leaves_out_its_nested_version_identity() {
+        struct MoneyWire;
+        impl WireNode for MoneyWire {
+            const SHAPE: ConstantShape = ConstantShape::Version(
+                ConstantVersion {
+                    stable_name: "shop.money",
+                    version: 1,
+                },
+                &Record::<Fields>::SHAPE,
+            );
+        }
+        impl NonOptionalNode for MoneyWire {}
+        struct Money;
+        impl ResolvedSchema for Money {
+            type Wire = MoneyWire;
+        }
+        // A `Schema` newtype around a generated version.
+        struct Total;
+        impl ResolvedSchema for Total {
+            type Wire = Newtype<MoneyWire>;
+        }
+        let record = Record::<Fields>::schema();
+        assert_eq!(Money::resolved_wire_schema(), record);
+        assert_eq!(Total::resolved_wire_schema(), record);
+        assert_eq!(
+            Option::<Money>::resolved_wire_schema(),
+            SchemaShape::Option {
+                value: Box::new(SchemaShape::Version {
+                    stable_name: "shop.money".to_owned(),
+                    version: 1,
+                    value: Box::new(record),
+                }),
             }
         );
     }

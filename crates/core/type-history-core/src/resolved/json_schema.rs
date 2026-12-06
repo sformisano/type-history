@@ -1,7 +1,7 @@
 //! JSON Schema adapters for resolved field wire types.
 
 mod presence;
-pub use presence::apply_named_presence;
+pub use presence::{apply_named_presence, apply_nested_version};
 
 use schemars::{generate::SchemaSettings, JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value;

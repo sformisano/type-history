@@ -1,9 +1,13 @@
-use super::compare_ledgers;
+use super::{compare_ledgers, explain_unrecorded, record_nested_hint, RELEASED_UNRECORDED};
 use crate::check_report::{self, CheckCode, DiagnosticCode, Location};
 use crate::contract::STANDALONE;
 use serde::{ser::Error, Deserialize, Serialize, Serializer};
 use serde_json::json;
-use type_history_codegen::ledger::{HistoryLedger, SchemaIdentity};
+use std::collections::BTreeMap;
+use type_history_codegen::diagnostics::DifferenceCode;
+use type_history_codegen::json_schema::JsonSchemaDocument;
+use type_history_codegen::ledger::{HistoryLedger, SchemaIdentity, Snapshot};
+use type_history_core::resolved::{FieldPresence, SchemaField, SchemaShape};
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 struct FallibleMetadata(bool);
@@ -69,4 +73,75 @@ fn simultaneous_release_and_current_resets_keep_distinct_authority_locations() {
         .collect();
     assert!(files.contains(&"current.json"));
     assert!(files.contains(&"release.json"));
+}
+
+fn order(recorded: bool, count: SchemaShape) -> HistoryLedger<bool> {
+    let field = |name: &str, schema| SchemaField {
+        name: name.to_owned(),
+        presence: FieldPresence::Required,
+        schema,
+    };
+    let money = SchemaShape::Record {
+        fields: vec![field("cents", SchemaShape::U64)],
+    };
+    let total = if recorded {
+        SchemaShape::Version {
+            stable_name: "shop.money".to_owned(),
+            version: 1,
+            value: Box::new(money),
+        }
+    } else {
+        money
+    };
+    let shape = SchemaShape::Record {
+        fields: vec![field("count", count), field("total", total)],
+    };
+    let identity = SchemaIdentity::new(STANDALONE.schema_id_prefix);
+    let snapshot = Snapshot {
+        metadata: false,
+        schema: JsonSchemaDocument::from_shape(&shape, &identity.schema_id("shop.order")),
+        reset_draft: false,
+    };
+    HistoryLedger::from_entries(
+        BTreeMap::from([("shop.order".to_owned(), BTreeMap::from([(1, snapshot)]))]),
+        identity,
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_unrecorded_nested_version_names_the_record_command_or_the_released_steps() {
+    let old = order(false, SchemaShape::U32);
+    let observed = order(true, SchemaShape::U64);
+    let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
+    let hints = |released: bool, hint: &str| {
+        let mut findings = compare_ledgers(&old, &observed, released, None, None).unwrap();
+        explain_unrecorded(&mut findings, hint);
+        findings
+            .into_iter()
+            .map(|finding| (finding.code, finding.hint))
+            .collect::<Vec<_>>()
+    };
+    let general = DifferenceCode::ShapeKindChanged.hint().to_owned();
+    let changed = DiagnosticCode::Shape(DifferenceCode::ShapeKindChanged);
+    assert_eq!(
+        hints(false, &record_nested_hint(&STANDALONE, "shop")),
+        [
+            (changed.clone(), general.clone()),
+            (
+                unrecorded.clone(),
+                "the frozen entry predates recorded nested versions; run `cargo type-history record-nested --package shop`".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        hints(true, RELEASED_UNRECORDED),
+        [
+            (changed, general),
+            (
+                unrecorded,
+                "the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline".to_owned()
+            ),
+        ]
+    );
 }

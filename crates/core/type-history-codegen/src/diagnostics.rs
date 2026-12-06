@@ -8,6 +8,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use type_history_core::resolved::{SchemaField, SchemaShape, SchemaVariantShape};
 
 pub use compare::compare_shapes;
 
@@ -60,6 +61,31 @@ impl DifferenceCode {
             Self::VariantAdded => "variant_added",
             Self::VariantKindChanged => "variant_kind_changed",
             Self::TupleLengthChanged => "tuple_length_changed",
+        }
+    }
+
+    /// Suggested correction that preserves existing historical meanings.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::NestedVersionChanged => {
+                "Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version."
+            }
+            Self::NestedVersionUnrecorded => {
+                "The frozen entry predates recorded nested versions; record this field's version with the frontend's record-nested command."
+            }
+            Self::FieldMissing
+            | Self::FieldAdded
+            | Self::FieldPresenceChanged
+            | Self::ShapeKindChanged
+            | Self::ArrayLengthChanged
+            | Self::MembershipChanged
+            | Self::ProfileChanged
+            | Self::VariantMissing
+            | Self::VariantAdded
+            | Self::VariantKindChanged
+            | Self::TupleLengthChanged => {
+                "Restore the frozen schema and add the next containing-struct version for this change."
+            }
         }
     }
 }
@@ -140,6 +166,70 @@ pub fn readable_path(path: &[PathSegment]) -> String {
         }
     }
     rendered
+}
+
+/// Find the node that a difference path names, as [`compare_shapes`] walks it.
+///
+/// A nested version is transparent while path segments remain, so the same path
+/// resolves in a frozen record and in the version observed in its place. A record
+/// variant reached through [`PathSegment::VariantValue`] becomes the newtype
+/// payload it is on the wire; normalization turns it back.
+pub fn shape_at_mut<'a>(
+    shape: &'a mut SchemaShape,
+    path: &[PathSegment],
+) -> Option<&'a mut SchemaShape> {
+    let Some((segment, rest)) = path.split_first() else {
+        return Some(shape);
+    };
+    let next = match (shape, segment) {
+        (SchemaShape::Version { value, .. }, _) => return shape_at_mut(value, path),
+        (SchemaShape::Option { value }, PathSegment::OptionValue)
+        | (SchemaShape::Sequence { value }, PathSegment::SequenceItem)
+        | (SchemaShape::Array { value, .. }, PathSegment::ArrayItem)
+        | (SchemaShape::Map { value }, PathSegment::MapValue)
+        | (SchemaShape::Set { value, .. }, PathSegment::SetItem) => value.as_mut(),
+        (SchemaShape::Tuple { items }, PathSegment::TupleItem { index }) => {
+            items.get_mut(*index)?
+        }
+        (SchemaShape::Record { fields }, PathSegment::Field { name }) => field_mut(fields, name)?,
+        (SchemaShape::Enum { variants }, PathSegment::Variant { name }) => {
+            let variant = variants.iter_mut().find(|variant| &variant.name == name)?;
+            return variant_at_mut(&mut variant.shape, rest);
+        }
+        _ => return None,
+    };
+    shape_at_mut(next, rest)
+}
+
+fn variant_at_mut<'a>(
+    shape: &'a mut SchemaVariantShape,
+    path: &[PathSegment],
+) -> Option<&'a mut SchemaShape> {
+    let (segment, rest) = path.split_first()?;
+    if let (SchemaVariantShape::Record { fields }, PathSegment::VariantValue) =
+        (&mut *shape, segment)
+    {
+        let fields = std::mem::take(fields);
+        *shape = SchemaVariantShape::Newtype {
+            schema: Box::new(SchemaShape::Record { fields }),
+        };
+    }
+    let next = match (shape, segment) {
+        (SchemaVariantShape::Newtype { schema }, PathSegment::VariantValue) => schema.as_mut(),
+        (SchemaVariantShape::Tuple { items }, PathSegment::TupleItem { index }) => {
+            items.get_mut(*index)?
+        }
+        (SchemaVariantShape::Record { fields }, PathSegment::Field { name }) => {
+            field_mut(fields, name)?
+        }
+        _ => return None,
+    };
+    shape_at_mut(next, rest)
+}
+
+fn field_mut<'a>(fields: &'a mut [SchemaField], name: &str) -> Option<&'a mut SchemaShape> {
+    let field = fields.iter_mut().find(|field| field.name == name)?;
+    Some(&mut field.schema)
 }
 
 fn json_name(name: &str) -> String {

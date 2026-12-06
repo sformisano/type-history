@@ -4,7 +4,7 @@ use type_history_core::resolved::{
     StorageProfile,
 };
 
-use super::{compare_shapes, readable_path, DifferenceCode, PathSegment};
+use super::{compare_shapes, readable_path, shape_at_mut, DifferenceCode, PathSegment};
 
 fn field(name: &str, schema: SchemaShape) -> SchemaField {
     SchemaField {
@@ -348,6 +348,8 @@ fn readable_names_and_codes_have_stable_unambiguous_spellings() {
         DifferenceCode::ArrayLengthChanged,
         DifferenceCode::MembershipChanged,
         DifferenceCode::ProfileChanged,
+        DifferenceCode::NestedVersionChanged,
+        DifferenceCode::NestedVersionUnrecorded,
         DifferenceCode::VariantMissing,
         DifferenceCode::VariantAdded,
         DifferenceCode::VariantKindChanged,
@@ -355,4 +357,313 @@ fn readable_names_and_codes_have_stable_unambiguous_spellings() {
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
     }
+}
+
+fn version(stable_name: &str, number: u32, value: SchemaShape) -> SchemaShape {
+    SchemaShape::Version {
+        stable_name: stable_name.into(),
+        version: number,
+        value: Box::new(value),
+    }
+}
+fn money(cents: SchemaShape) -> SchemaShape {
+    record(vec![field("cents", cents)])
+}
+fn order(total: SchemaShape) -> SchemaShape {
+    record(vec![field("total", total)])
+}
+fn found(
+    expected: &SchemaShape,
+    actual: &SchemaShape,
+) -> Vec<(DifferenceCode, String, Value, Value)> {
+    compare_shapes(expected, actual)
+        .into_iter()
+        .map(|difference| {
+            (
+                difference.code,
+                readable_path(&difference.path),
+                difference.expected,
+                difference.actual,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_recorded_version_change_names_both_versions() {
+    let v1 = version("shop.money", 1, money(SchemaShape::U64));
+    for (actual, name) in [
+        (
+            version("shop.money", 2, money(SchemaShape::U64)),
+            "shop.money V2",
+        ),
+        (
+            version("shop.price", 1, money(SchemaShape::U64)),
+            "shop.price V1",
+        ),
+    ] {
+        assert_eq!(
+            found(&order(v1.clone()), &order(actual)),
+            [(
+                DifferenceCode::NestedVersionChanged,
+                "$[\"total\"]".to_owned(),
+                json!("shop.money V1"),
+                json!(name),
+            )]
+        );
+    }
+    assert!(found(&order(v1.clone()), &order(v1)).is_empty());
+}
+
+#[test]
+fn a_recorded_version_and_a_plain_record_differ_in_both_directions() {
+    let plain = order(money(SchemaShape::U64));
+    let recorded = order(version("shop.money", 1, money(SchemaShape::U64)));
+    let path = "$[\"total\"]".to_owned();
+    assert_eq!(
+        found(&plain, &recorded),
+        [(
+            DifferenceCode::NestedVersionUnrecorded,
+            path.clone(),
+            json!("no recorded version"),
+            json!("shop.money V1"),
+        )]
+    );
+    assert_eq!(
+        found(&recorded, &plain),
+        [(
+            DifferenceCode::NestedVersionChanged,
+            path,
+            json!("shop.money V1"),
+            json!("no recorded version"),
+        )]
+    );
+}
+
+#[test]
+fn an_unrecorded_version_does_not_hide_inner_drift() {
+    let plain = order(money(SchemaShape::U64));
+    let drifted = order(version("shop.money", 2, money(SchemaShape::U32)));
+    let codes = found(&plain, &drifted)
+        .into_iter()
+        .map(|(code, path, _, _)| (code, path))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [
+            (
+                DifferenceCode::NestedVersionUnrecorded,
+                "$[\"total\"]".to_owned()
+            ),
+            (
+                DifferenceCode::ShapeKindChanged,
+                "$[\"total\"][\"cents\"]".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_version_nested_inside_a_version_reports_each_level() {
+    let tax = |recorded: bool| {
+        let rate = record(vec![field("rate", SchemaShape::U32)]);
+        if recorded {
+            version("shop.tax", 1, rate)
+        } else {
+            rate
+        }
+    };
+    let total = |number, recorded| {
+        version(
+            "shop.money",
+            number,
+            record(vec![
+                field("cents", SchemaShape::U64),
+                field("tax", tax(recorded)),
+            ]),
+        )
+    };
+    let codes = found(&order(total(1, false)), &order(total(2, true)))
+        .into_iter()
+        .map(|(code, path, _, _)| (code, path))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [
+            (
+                DifferenceCode::NestedVersionChanged,
+                "$[\"total\"]".to_owned()
+            ),
+            (
+                DifferenceCode::NestedVersionUnrecorded,
+                "$[\"total\"][\"tax\"]".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_old_record_variant_payload_is_an_unrecorded_version() {
+    // A ledger frozen before recorded versions stores `Paid(Money)` as a record variant.
+    let payment = |schema| {
+        record(vec![field(
+            "payment",
+            enumeration(
+                "Paid",
+                SchemaVariantShape::Newtype {
+                    schema: Box::new(schema),
+                },
+            ),
+        )])
+    };
+    let old = payment(money(SchemaShape::U64));
+    let recorded = payment(version("shop.money", 1, money(SchemaShape::U64)));
+    let path = "$[\"payment\"].variant[\"Paid\"].variant_value".to_owned();
+    assert_eq!(
+        found(&old, &recorded),
+        [(
+            DifferenceCode::NestedVersionUnrecorded,
+            path.clone(),
+            json!("no recorded version"),
+            json!("shop.money V1"),
+        )]
+    );
+    assert_eq!(
+        found(&recorded, &old),
+        [(
+            DifferenceCode::NestedVersionChanged,
+            path,
+            json!("shop.money V1"),
+            json!("no recorded version"),
+        )]
+    );
+    // Other payload families still report a changed variant kind.
+    let unit = record(vec![field(
+        "payment",
+        enumeration("Paid", SchemaVariantShape::Unit),
+    )]);
+    assert_eq!(
+        found(&unit, &recorded)[0].0,
+        DifferenceCode::VariantKindChanged
+    );
+}
+
+#[test]
+fn nested_version_codes_carry_their_own_hints() {
+    let general = DifferenceCode::ShapeKindChanged.hint();
+    let changed = DifferenceCode::NestedVersionChanged.hint();
+    let unrecorded = DifferenceCode::NestedVersionUnrecorded.hint();
+    assert!(changed.starts_with("Name the numbered version recorded in the frozen entry"));
+    assert!(unrecorded.contains("record-nested"));
+    assert_ne!(changed, general);
+    let plain = order(money(SchemaShape::U64));
+    let recorded = order(version("shop.money", 1, money(SchemaShape::U32)));
+    let hints = compare_shapes(&plain, &recorded)
+        .into_iter()
+        .map(|difference| (difference.code, difference.hint))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hints,
+        [
+            (
+                DifferenceCode::NestedVersionUnrecorded,
+                unrecorded.to_owned()
+            ),
+            (DifferenceCode::ShapeKindChanged, general.to_owned()),
+        ]
+    );
+}
+
+/// Every place a nested version can stand, around one field value.
+fn placements(value: SchemaShape) -> Vec<SchemaShape> {
+    let boxed = || Box::new(value.clone());
+    vec![
+        value.clone(),
+        SchemaShape::Option { value: boxed() },
+        SchemaShape::Sequence { value: boxed() },
+        SchemaShape::Array {
+            value: boxed(),
+            length: 2,
+        },
+        SchemaShape::Map { value: boxed() },
+        SchemaShape::Set {
+            value: boxed(),
+            membership: membership("example:exact:v1"),
+        },
+        SchemaShape::Tuple {
+            items: vec![SchemaShape::U8, value.clone()],
+        },
+        record(vec![field("inner", value.clone())]),
+        enumeration("Paid", SchemaVariantShape::Newtype { schema: boxed() }),
+        enumeration(
+            "Pair",
+            SchemaVariantShape::Tuple {
+                items: vec![SchemaShape::U8, value.clone()],
+            },
+        ),
+        enumeration(
+            "Named",
+            SchemaVariantShape::Record {
+                fields: vec![field("inner", value)],
+            },
+        ),
+    ]
+}
+
+#[test]
+fn every_nested_version_finding_path_resolves_in_both_shapes() {
+    let tax = |number: Option<u32>| {
+        let rate = record(vec![field("rate", SchemaShape::U32)]);
+        number.map_or(rate.clone(), |number| version("shop.tax", number, rate))
+    };
+    let money = |number: Option<u32>, tax: SchemaShape, cents| {
+        let value = record(vec![field("cents", cents), field("tax", tax)]);
+        number.map_or(value.clone(), |number| version("shop.money", number, value))
+    };
+    let mut values = Vec::new();
+    for outer in [None, Some(1), Some(2)] {
+        for inner in [None, Some(1)] {
+            for cents in [SchemaShape::U64, SchemaShape::U32] {
+                values.extend(placements(money(outer, tax(inner), cents)));
+            }
+        }
+    }
+    let mut checked = 0;
+    for expected in &values {
+        for actual in &values {
+            for difference in compare_shapes(expected, actual) {
+                if !matches!(
+                    difference.code,
+                    DifferenceCode::NestedVersionChanged | DifferenceCode::NestedVersionUnrecorded
+                ) {
+                    continue;
+                }
+                let mut frozen = order(expected.clone()).normalized();
+                let mut observed = order(actual.clone()).normalized();
+                let path = [
+                    vec![PathSegment::Field {
+                        name: "total".into(),
+                    }],
+                    difference.path.clone(),
+                ]
+                .concat();
+                let frozen = shape_at_mut(&mut frozen, &path);
+                let observed = shape_at_mut(&mut observed, &path);
+                let readable = readable_path(&path);
+                let (Some(frozen), Some(observed)) = (frozen, observed) else {
+                    panic!("{readable} does not resolve in both shapes");
+                };
+                // The finding stands where one side records a version and the other does not, or another.
+                let recorded = |shape: &SchemaShape| matches!(shape, SchemaShape::Version { .. });
+                match difference.code {
+                    DifferenceCode::NestedVersionUnrecorded => {
+                        assert!(!recorded(frozen) && recorded(observed), "{readable}");
+                    }
+                    _ => assert!(recorded(frozen), "{readable}"),
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
 }

@@ -195,6 +195,45 @@ fn newtype_records_normalize_to_the_same_named_variant() {
 }
 
 #[test]
+fn a_nested_version_payload_stays_a_newtype_variant() {
+    let version = SchemaShape::Version {
+        stable_name: "shop.money".into(),
+        version: 1,
+        value: Box::new(SchemaShape::Record {
+            fields: vec![
+                SchemaField {
+                    name: "cents".into(),
+                    presence: FieldPresence::Required,
+                    schema: SchemaShape::U64,
+                },
+                SchemaField {
+                    name: "amount".into(),
+                    presence: FieldPresence::Required,
+                    schema: SchemaShape::U64,
+                },
+            ],
+        }),
+    };
+    let paid = SchemaShape::Enum {
+        variants: vec![SchemaVariant {
+            name: "Paid".into(),
+            shape: SchemaVariantShape::Newtype {
+                schema: Box::new(version.clone()),
+            },
+        }],
+    };
+    let SchemaShape::Enum { variants } = paid.normalized() else {
+        panic!("an enum stays an enum");
+    };
+    assert_eq!(
+        variants[0].shape,
+        SchemaVariantShape::Newtype {
+            schema: Box::new(version.normalized()),
+        }
+    );
+}
+
+#[test]
 fn new_contract_nodes_round_trip_and_normalize_their_children() {
     let record = SchemaShape::Record {
         fields: vec![
