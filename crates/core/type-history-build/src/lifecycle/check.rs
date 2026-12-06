@@ -360,17 +360,17 @@ fn execute_check_in<M: Clone + Eq + Serialize + DeserializeOwned>(
     result
 }
 
-const RELEASED_UNRECORDED: &str = "the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline";
+const RELEASED_UNRECORDED: &str = "the released ledger records no version for the nested history at this field; record, review, then use the recorded ledger as the baseline";
 
-fn record_nested_hint(contract: &ToolContract, package: &str) -> String {
+pub(super) fn record_nested_hint(contract: &ToolContract, package: &str) -> String {
     format!(
-        "the frozen entry predates recorded nested versions; run `cargo {} record-nested --package {package}`",
+        "the frozen entry records no version for the nested history at this field; run `cargo {} record-nested --package {package}`",
         contract.command
     )
 }
 
 /// Name the command that records a nested version, which the shared comparison cannot know.
-fn explain_unrecorded(findings: &mut [Diagnostic], hint: &str) {
+pub(super) fn explain_unrecorded(findings: &mut [Diagnostic], hint: &str) {
     let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
     for finding in findings
         .iter_mut()

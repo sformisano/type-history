@@ -51,7 +51,11 @@ held inside another type carries it. No root output does:
 history, and `schemars::schema_for!` of a generated version are unchanged. A
 field's `JsonSchemaField` schema carries the keyword. A frontend with an exhaustive
 `match` on `ConstantShape`, `SchemaShape`, `DifferenceCode`, or
-`JsonSchemaErrorReason` must handle the new variants.
+`JsonSchemaErrorReason` must handle the new variants. Generated code names
+`ConstantVersion` and `apply_nested_version` through the support facade. A
+frontend whose facade re-exports a hand-picked list of items, not
+`type_history_core::resolved::*`, must add both. `NESTED_VERSION_KEY` names the
+keyword.
 
 `Declaration::with_source` attaches optional `DeclarationSource` metadata.
 Locations use one-based lines and columns from source discovery. Differences in

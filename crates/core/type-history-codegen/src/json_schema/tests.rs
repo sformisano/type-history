@@ -688,13 +688,12 @@ fn nested_versions_round_trip_and_invalid_identities_are_rejected() {
 }
 
 #[test]
-fn an_export_drops_a_root_identity_and_keeps_nested_ones() {
-    // The raw `schema_for!` form of a version whose own schema carries its identity.
+fn an_export_keeps_nested_identities_and_rejects_a_root_one() {
+    // The raw `schema_for!` form of a version: only the field it holds carries an identity.
     let raw = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "OrderV1",
         "type": "object",
-        "x-type-history-version": {"stable_name": "shop.order", "version": 1},
         "properties": {
             "total": {
                 "title": "MoneyV1",
@@ -708,13 +707,20 @@ fn an_export_drops_a_root_identity_and_keeps_nested_ones() {
         "required": ["total"],
         "additionalProperties": false
     });
-    let document = JsonSchemaDocument::from_export(raw, IDENTITY).unwrap();
-    assert!(document.as_value().get("x-type-history-version").is_none());
+    let document = JsonSchemaDocument::from_export(raw.clone(), IDENTITY).unwrap();
     assert_eq!(
         document,
         JsonSchemaDocument::from_shape(
             &record(vec![field("total", money("shop.money", 1))]),
             IDENTITY
         )
+    );
+    // No root output carries an identity, so a document that has one is malformed.
+    let mut root = raw;
+    root["x-type-history-version"] = json!({"stable_name": "shop.order", "version": 1});
+    let error = JsonSchemaDocument::from_export(root, IDENTITY).expect_err("rejected");
+    assert_eq!(
+        (error.path.as_str(), error.reason),
+        ("", JsonSchemaErrorReason::NestedVersion)
     );
 }

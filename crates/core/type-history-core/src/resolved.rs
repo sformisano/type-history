@@ -24,7 +24,8 @@ pub use constant::{
     ConstantVersion,
 };
 pub use json_schema::{
-    apply_named_presence, apply_nested_version, export_json_schema, FieldSchema, JsonSchemaField,
+    apply_named_presence, apply_nested_version, export_json_schema, nested_version_identity,
+    FieldSchema, JsonSchemaField, NESTED_VERSION_KEY,
 };
 pub use membership::{ConstantMembership, Membership, SetMembership};
 pub use nodes::{Map, Newtype, Profile, Set, Tuple};

@@ -22,7 +22,7 @@ pub fn apply_named_presence(schema: &mut Schema, shape: &ConstantShape) {
         // A type's own schema has no identity. A newtype around a nested
         // version inherits one from its field, so remove it here.
         ConstantShape::Version(_, value) => {
-            object.remove(VERSION_KEY);
+            object.remove(NESTED_VERSION_KEY);
             apply_named_presence(schema, value);
         }
         _ => {}
@@ -38,14 +38,23 @@ pub fn apply_nested_version(schema: &mut Schema, shape: &ConstantShape) {
     else {
         return;
     };
-    let mut recorded = Map::new();
-    recorded.insert("stable_name".to_owned(), identity.stable_name.into());
-    recorded.insert("version".to_owned(), identity.version.into());
-    object.insert(VERSION_KEY.to_owned(), Value::Object(recorded));
+    object.insert(
+        NESTED_VERSION_KEY.to_owned(),
+        nested_version_identity(identity.stable_name, identity.version),
+    );
 }
 
-/// Keyword that records a nested history version in a schema document.
-pub(crate) const VERSION_KEY: &str = "x-type-history-version";
+/// Keyword that records a nested history version on the object a field holds.
+pub const NESTED_VERSION_KEY: &str = "x-type-history-version";
+
+/// The value of [`NESTED_VERSION_KEY`]: the nested history's stable name and version.
+#[doc(hidden)]
+pub fn nested_version_identity(stable_name: &str, version: u32) -> Value {
+    let mut identity = Map::new();
+    identity.insert("stable_name".to_owned(), stable_name.into());
+    identity.insert("version".to_owned(), version.into());
+    Value::Object(identity)
+}
 
 fn record(object: &mut Map<String, Value>, mut fields: &ConstantFields) {
     let mut required = Vec::new();

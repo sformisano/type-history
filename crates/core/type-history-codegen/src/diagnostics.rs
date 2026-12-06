@@ -71,7 +71,7 @@ impl DifferenceCode {
                 "Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version."
             }
             Self::NestedVersionUnrecorded => {
-                "The frozen entry predates recorded nested versions; record this field's version with the frontend's record-nested command."
+                "The frozen entry records no version for the nested history at this field; record it with the frontend's record-nested command."
             }
             Self::FieldMissing
             | Self::FieldAdded
@@ -168,21 +168,45 @@ pub fn readable_path(path: &[PathSegment]) -> String {
     rendered
 }
 
-/// Find the node that a difference path names, as [`compare_shapes`] walks it.
+/// The node that a difference path names, as [`compare_shapes`] walks it.
 ///
 /// A nested version is transparent while path segments remain, so the same path
-/// resolves in a frozen record and in the version observed in its place. A record
-/// variant reached through [`PathSegment::VariantValue`] becomes the newtype
-/// payload it is on the wire; normalization turns it back.
-pub fn shape_at_mut<'a>(
-    shape: &'a mut SchemaShape,
+/// resolves in a frozen record and in the version observed in its place.
+pub fn shape_at(shape: &SchemaShape, path: &[PathSegment]) -> Option<SchemaShape> {
+    node_mut(&mut shape.clone(), path).map(|node| node.clone())
+}
+
+/// Record a nested history version on the record that a difference path names.
+///
+/// Returns `false`, and records nothing, unless the path names a record.
+pub fn record_version_at(
+    shape: &mut SchemaShape,
     path: &[PathSegment],
-) -> Option<&'a mut SchemaShape> {
+    stable_name: &str,
+    version: u32,
+) -> bool {
+    let Some(SchemaShape::Record { fields }) = node_mut(shape, path) else {
+        return false;
+    };
+    let record = SchemaShape::Record {
+        fields: std::mem::take(fields),
+    };
+    *node_mut(shape, path).expect("the path resolved above") = SchemaShape::Version {
+        stable_name: stable_name.to_owned(),
+        version,
+        value: Box::new(record),
+    };
+    true
+}
+
+/// A record variant reached through [`PathSegment::VariantValue`] becomes the
+/// newtype payload it is on the wire; normalization turns it back.
+fn node_mut<'a>(shape: &'a mut SchemaShape, path: &[PathSegment]) -> Option<&'a mut SchemaShape> {
     let Some((segment, rest)) = path.split_first() else {
         return Some(shape);
     };
     let next = match (shape, segment) {
-        (SchemaShape::Version { value, .. }, _) => return shape_at_mut(value, path),
+        (SchemaShape::Version { value, .. }, _) => return node_mut(value, path),
         (SchemaShape::Option { value }, PathSegment::OptionValue)
         | (SchemaShape::Sequence { value }, PathSegment::SequenceItem)
         | (SchemaShape::Array { value, .. }, PathSegment::ArrayItem)
@@ -198,7 +222,7 @@ pub fn shape_at_mut<'a>(
         }
         _ => return None,
     };
-    shape_at_mut(next, rest)
+    node_mut(next, rest)
 }
 
 fn variant_at_mut<'a>(
@@ -224,7 +248,7 @@ fn variant_at_mut<'a>(
         }
         _ => return None,
     };
-    shape_at_mut(next, rest)
+    node_mut(next, rest)
 }
 
 fn field_mut<'a>(fields: &'a mut [SchemaField], name: &str) -> Option<&'a mut SchemaShape> {

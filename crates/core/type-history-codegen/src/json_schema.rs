@@ -10,7 +10,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use type_history_core::resolved::{SchemaField, SchemaShape};
+use type_history_core::resolved::{SchemaField, SchemaShape, NESTED_VERSION_KEY};
 
 use crate::canonical::{self, CanonicalJsonError};
 
@@ -33,9 +33,6 @@ impl JsonSchemaDocument {
         let Some(root) = raw.as_object_mut() else {
             return Err(JsonSchemaError::at("", JsonSchemaErrorReason::NotAnObject));
         };
-        // A history's own document is identified by its `$id`, not as a nested
-        // version, as in `export_json_schema`.
-        root.remove(collections::VERSION_KEY);
         root.insert(
             "$schema".to_owned(),
             Value::String(Self::META_SCHEMA.to_owned()),
@@ -218,7 +215,7 @@ pub enum JsonSchemaErrorReason {
     #[error("`x-type-history-membership` must be a strict tree of nonempty IDs")]
     Membership,
     /// A nested history identity was malformed, not on a record, or at the document root.
-    #[error("`x-type-history-version` must give a valid stable name and a positive version on a record held inside another type")]
+    #[error("`{}` must give a valid stable name and a positive version on a record held inside another type", NESTED_VERSION_KEY)]
     NestedVersion,
     /// A profile ID was unknown or used the wrong primitive representation.
     #[error("`x-type-history-profile` must be recognized and match its declared JSON type")]

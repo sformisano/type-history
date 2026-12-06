@@ -39,7 +39,7 @@ pub struct ConstantVersion {
     pub version: u32,
 }
 impl ConstantVersion {
-    pub const fn same(&self, other: &Self) -> bool {
+    const fn same(&self, other: &Self) -> bool {
         let a = self.stable_name.as_bytes();
         let b = other.stable_name.as_bytes();
         if self.version != other.version || a.len() != b.len() {

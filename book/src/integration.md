@@ -313,6 +313,19 @@ the element of a `HashSet` or `BTreeSet` field. Hold nested history values in a
 recorded nested versions has no keyword on these fields. The build fails, and
 `check` reports `nested_version_unrecorded`. Run `record-nested` once, as the
 [upgrade steps](lifecycle.md#upgrade-a-ledger-with-unrecorded-fields) describe.
+`import` refuses a file written before recorded versions. Import it with the
+release that wrote it, upgrade, then run `record-nested`, as
+[import a complete history](lifecycle.md#import-a-complete-history) describes.
+
+**The ledger is the authority.** Builds and `check` compare the source with the
+ledger file. A hand edit that changes a recorded version in the ledger passes
+both. Review ledger changes in version control, and compare released entries with
+[`check --released-baseline`](lifecycle.md#compare-with-a-released-ledger).
+
+**Stable names must be unique.** A recorded version is identified by its stable
+name and version number only. Two histories must not share a stable name, even
+in different crates. `record-nested` refuses a field whose nested stable name
+more than one ledger defines.
 
 ## Enum fields
 

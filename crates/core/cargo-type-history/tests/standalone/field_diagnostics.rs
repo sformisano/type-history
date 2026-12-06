@@ -141,22 +141,34 @@ fn supported_fields_keep_schema_identity_and_serialized_values() {
         value["history_bytes"],
         r#"{"stable_name":"diagnostics.supported","version":1,"payload":{"value":9}}"#
     );
-    // Only a value held inside another type records its history version.
+    // Only a value held inside another type records its history version. No
+    // root carries it, including a newtype around a version and a holder.
     let bare = &value["history_v1"]["wire"];
     assert_eq!(bare["kind"], "record");
-    for root in ["history", "history_v1", "history_newtype"] {
-        let schema = value[root]["schema"].as_object().unwrap();
-        assert!(!schema.contains_key("x-type-history-version"), "{root}");
+    let roots = ["history", "history_v1", "history_newtype"];
+    for root in roots.iter().chain(&["history_holder", "newtype_holder"]) {
+        for export in ["schema", "schema_for"] {
+            let schema = value[root][export].as_object().unwrap();
+            assert!(
+                !schema.contains_key("x-type-history-version"),
+                "{root} {export}"
+            );
+        }
+    }
+    for root in roots {
         assert_eq!(&value[root]["wire"], bare, "{root}");
     }
-    let held = &value["history_holder"];
-    assert_eq!(
-        held["schema"]["properties"]["history"]["x-type-history-version"],
-        json!({"stable_name": "diagnostics.supported", "version": 1})
-    );
-    assert_eq!(
-        held["wire"]["fields"][0]["schema"],
-        json!({"kind": "version", "stable_name": "diagnostics.supported", "version": 1, "value": bare})
-    );
+    let identity = json!({"stable_name": "diagnostics.supported", "version": 1});
+    let recorded = json!({"kind": "version", "stable_name": "diagnostics.supported", "version": 1, "value": bare});
+    for (holder, field) in [("history_holder", "history"), ("newtype_holder", "price")] {
+        let held = &value[holder];
+        for export in ["schema", "schema_for"] {
+            assert_eq!(
+                held[export]["properties"][field]["x-type-history-version"], identity,
+                "{holder} {export}"
+            );
+        }
+        assert_eq!(held["wire"]["fields"][0]["schema"], recorded, "{holder}");
+    }
     println!("FIELD-COMPATIBILITY {value}");
 }

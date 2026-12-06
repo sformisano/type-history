@@ -63,3 +63,40 @@ fn the_build_hint_lists_every_recorded_version_in_the_field() {
          check for details"
     );
 }
+
+#[test]
+fn a_record_without_a_recorded_version_also_names_the_record_command() {
+    let record = SchemaShape::Record {
+        fields: vec![field("cents", SchemaShape::U64)],
+    };
+    let unrecorded = "If it holds a history version that the frozen entry does not record, \
+         record that version with the frontend's record-nested command instead. ";
+    assert_eq!(
+        field_message("shop.order", 1, "total", &record),
+        format!(
+            "shop.order V1 field `total` changed its frozen wire shape; restore its type/history \
+             boundaries and add the next version. {unrecorded}Run the frontend history check for \
+             details"
+        )
+    );
+    // At any depth, including inside a recorded version and as a record variant.
+    let inside = version("shop.money", 1, vec![field("tax", record.clone())]);
+    let variant = SchemaShape::Enum {
+        variants: vec![SchemaVariant {
+            name: "Paid".to_owned(),
+            shape: SchemaVariantShape::Record { fields: vec![] },
+        }],
+    };
+    for schema in [
+        inside,
+        variant,
+        SchemaShape::Option {
+            value: Box::new(record),
+        },
+    ] {
+        assert!(field_message("shop.order", 1, "total", &schema).contains(unrecorded));
+    }
+    // A fully recorded field keeps only the recorded-version sentence.
+    let recorded = version("shop.money", 1, vec![field("cents", SchemaShape::U64)]);
+    assert!(!field_message("shop.order", 1, "total", &recorded).contains("record-nested"));
+}

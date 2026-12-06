@@ -4,7 +4,7 @@ use super::{collections, profiles, JsonSchemaError, JsonSchemaErrorReason};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use type_history_core::resolved::{
-    FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape,
+    FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape, NESTED_VERSION_KEY,
 };
 use type_history_core::StableName;
 
@@ -43,7 +43,7 @@ const NODE_KEYWORDS: [&str; 18] = [
     "oneOf",
     "uniqueItems",
     collections::MEMBERSHIP_KEY,
-    collections::VERSION_KEY,
+    NESTED_VERSION_KEY,
     profiles::PROFILE_KEY,
 ];
 
@@ -265,12 +265,12 @@ fn parse_object(
         "properties",
         "required",
         "additionalProperties",
-        collections::VERSION_KEY,
+        NESTED_VERSION_KEY,
     ])?;
     let record = SchemaShape::Record {
         fields: parse_fields(object, path)?,
     };
-    let Some(identity) = object.get(collections::VERSION_KEY) else {
+    let Some(identity) = object.get(NESTED_VERSION_KEY) else {
         return Ok(record);
     };
     let invalid = || JsonSchemaError::at(path, JsonSchemaErrorReason::NestedVersion);

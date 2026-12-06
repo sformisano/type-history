@@ -189,11 +189,32 @@ fn default_generation_keeps_native_traits_and_unconditional_frozen_guards() {
         .collect::<Vec<_>>();
     assert_eq!(checks.len(), 2);
     assert!(checks.iter().all(|item| item.attrs.is_empty()));
-    // One wire marker carries the identity; the version check compares its root.
-    assert!(file.items.iter().all(|item| !matches!(
-        item,
-        Item::Struct(item) if item.ident.to_string().ends_with("Record")
-    )));
+    // The wire marker carries the version's identity; the version check compares its root.
+    let marker = format!("__TypeHistory{}Wire", generated.latest);
+    let shape = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Impl(item)
+                if item.trait_.is_some()
+                    && item.self_ty.to_token_stream().to_string() == marker =>
+            {
+                item.items.iter().find_map(|item| match item {
+                    syn::ImplItem::Const(item) if item.ident == "SHAPE" => {
+                        Some(item.expr.to_token_stream().to_string())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("the wire marker defines SHAPE");
+    assert!(
+        shape.starts_with(
+            "support :: ConstantShape :: Version (support :: ConstantVersion { stable_name : \"fixture.changed\" , version : 1u32 } , &"
+        ),
+        "{shape}"
+    );
     let checks = checks
         .iter()
         .map(|item| item.to_token_stream().to_string())

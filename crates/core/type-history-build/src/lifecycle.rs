@@ -18,7 +18,8 @@ mod candidate;
 mod check;
 mod record;
 use candidate::{
-    compare_frozen, freeze_candidate, import_candidate, import_matches_source, reset_candidate,
+    compare_frozen, freeze_candidate, import_candidate, import_matches_source, new_unfrozen_links,
+    reset_candidate,
 };
 pub use check::{execute_check, run_with_check};
 #[cfg(test)]
@@ -90,7 +91,7 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
         Action::Import => {
             let copied_import =
                 snapshot.mapped(import_path.as_deref().ok_or("import requires --from")?)?;
-            import_candidate(&before, &copied_import)?
+            import_candidate(&before, &copied_import, contract, &package.name)?
         }
         _ => before.clone(),
     };
@@ -117,24 +118,17 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     .ledger;
     let mut recorded = Vec::new();
     let candidate = match options.action {
-        Action::Freeze => freeze_candidate(&before, &observed, options, contract)?,
+        Action::Freeze => freeze_candidate(&before, &observed, options, contract, &package.name)?,
         Action::RecordNested => {
+            let others = other_ledgers(metadata, package, &snapshot, contract)?;
             match record::record_candidate(
                 &before,
                 &observed,
+                &others,
                 &options.choose,
                 contract,
                 &package.name,
             )? {
-                record::Recording::Nothing => {
-                    snapshot.ensure_fresh()?;
-                    transaction.ensure_original()?;
-                    println!(
-                        "{}: no field needs a recorded nested version; no-op",
-                        package.name
-                    );
-                    return Ok(());
-                }
                 record::Recording::Refused(lines) => {
                     for line in &lines {
                         eprintln!("{line}");
@@ -151,7 +145,7 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
             }
         }
         Action::Reset => {
-            compare_frozen(&preliminary, &observed)?;
+            compare_frozen(&preliminary, &observed, contract, &package.name)?;
             preliminary
         }
         Action::Import => {
@@ -161,14 +155,39 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
         Action::Check => unreachable!("read-only check handled before acquiring a mutation lock"),
         Action::Init => unreachable!("init handled above"),
     };
+    if matches!(options.action, Action::Freeze | Action::Reset) {
+        let reset = options.action == Action::Reset && !options.undo;
+        let links = new_unfrozen_links(&before, &candidate, &observed, reset)?;
+        if !links.is_empty() {
+            for line in &links {
+                eprintln!("{}: {line}", package.name);
+            }
+            let command = if options.action == Action::Reset {
+                "reset"
+            } else {
+                "freeze"
+            };
+            return Err(format!(
+                "{command} wrote nothing; a frozen entry must not record a nested version that is not frozen; follow the lines above, then run it again"
+            )
+            .into());
+        }
+    }
     if transaction.original().is_some() && candidate == before {
         export::validate(&snapshot, &package.name, &copied_root, options, contract)?;
         snapshot.ensure_fresh()?;
         transaction.ensure_original()?;
-        println!(
-            "{}: selected authority is already frozen and unchanged; no-op",
-            package.name
-        );
+        if options.action == Action::RecordNested {
+            println!(
+                "{}: no field needs a recorded nested version; no-op",
+                package.name
+            );
+        } else {
+            println!(
+                "{}: selected authority is already frozen and unchanged; no-op",
+                package.name
+            );
+        }
         return Ok(());
     }
     fs::write(&copied_ledger, encoded(&candidate)?)?;
@@ -187,6 +206,49 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
         package.name, options.action
     );
     Ok(())
+}
+
+/// The ledgers of the other packages in the Cargo graph, as their macros read
+/// them: from the captured copy when the package is local, otherwise in place.
+fn other_ledgers<M: Clone + Eq + Serialize + DeserializeOwned>(
+    metadata: &CargoMetadata,
+    package: &Package,
+    snapshot: &Snapshot,
+    contract: &ToolContract,
+) -> Result<record::OtherLedgers<M>> {
+    let mut others = record::OtherLedgers {
+        ledgers: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    for other in metadata
+        .packages
+        .iter()
+        .filter(|other| other.id != package.id)
+    {
+        let path = other.root().join(contract.ledger_path);
+        let captured = match other.source {
+            None => snapshot.mapped(&other.root().canonicalize()?.join(contract.ledger_path))?,
+            Some(_) => path.clone(),
+        };
+        let read = if captured.exists() { &captured } else { &path };
+        let bytes = match fs::read(read) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                others
+                    .unreadable
+                    .push(format!("{} cannot be read: {error}", path.display()));
+                continue;
+            }
+        };
+        match HistoryLedger::parse(&bytes, SchemaIdentity::new(contract.schema_id_prefix)) {
+            Ok(ledger) => others.ledgers.push((other.name.clone(), ledger)),
+            Err(error) => others
+                .unreadable
+                .push(format!("{} cannot be read: {error}", path.display())),
+        }
+    }
+    Ok(others)
 }
 
 fn check<M: Clone + Eq + Serialize + DeserializeOwned>(

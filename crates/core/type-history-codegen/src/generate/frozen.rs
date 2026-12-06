@@ -62,8 +62,50 @@ fn nested_versions<'a>(shape: &'a SchemaShape, found: &mut Vec<(&'a str, u32)>) 
     }
 }
 
+/// Whether a frozen field shape holds a record without a recorded version,
+/// which may be a history version that the frozen entry does not record.
+fn holds_unrecorded_record(shape: &SchemaShape) -> bool {
+    match shape {
+        SchemaShape::Record { .. } => true,
+        SchemaShape::Version { value, .. } => match value.as_ref() {
+            SchemaShape::Record { fields } => fields
+                .iter()
+                .any(|field| holds_unrecorded_record(&field.schema)),
+            other => holds_unrecorded_record(other),
+        },
+        SchemaShape::Option { value }
+        | SchemaShape::Sequence { value }
+        | SchemaShape::Array { value, .. }
+        | SchemaShape::Map { value }
+        | SchemaShape::Set { value, .. } => holds_unrecorded_record(value),
+        SchemaShape::Tuple { items } => items.iter().any(holds_unrecorded_record),
+        // Normalization stores a record newtype payload as a record variant.
+        SchemaShape::Enum { variants } => variants.iter().any(|variant| match &variant.shape {
+            SchemaVariantShape::Unit => false,
+            SchemaVariantShape::Newtype { schema } => holds_unrecorded_record(schema),
+            SchemaVariantShape::Tuple { items } => items.iter().any(holds_unrecorded_record),
+            SchemaVariantShape::Record { .. } => true,
+        }),
+        SchemaShape::Bool
+        | SchemaShape::I8
+        | SchemaShape::I16
+        | SchemaShape::I32
+        | SchemaShape::I64
+        | SchemaShape::I128
+        | SchemaShape::U8
+        | SchemaShape::U16
+        | SchemaShape::U32
+        | SchemaShape::U64
+        | SchemaShape::U128
+        | SchemaShape::String
+        | SchemaShape::Bytes
+        | SchemaShape::Profile { .. } => false,
+    }
+}
+
 /// Build error for one frozen field. A recorded nested version is the likely
-/// cause when the field names a history's current alias, so name it.
+/// cause when the field names a history's current alias, so name it. A record
+/// without a recorded version may be a history version the entry does not record.
 fn field_message(stable_name: &str, version: u32, field: &str, schema: &SchemaShape) -> String {
     let mut message = format!(
         "{stable_name} V{version} field `{field}` changed its frozen wire shape; restore its type/history boundaries and add the next version. "
@@ -79,6 +121,11 @@ fn field_message(stable_name: &str, version: u32, field: &str, schema: &SchemaSh
         message.push_str(&format!(
             "This field records {recorded}; if it names the current alias, name that numbered version. "
         ));
+    }
+    if holds_unrecorded_record(schema) {
+        message.push_str(
+            "If it holds a history version that the frozen entry does not record, record that version with the frontend's record-nested command instead. ",
+        );
     }
     message.push_str("Run the frontend history check for details");
     message

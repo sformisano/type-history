@@ -1,4 +1,4 @@
-use super::{only_keyword_changed, record_candidate, Recording};
+use super::{only_keyword_changed, record_candidate, OtherLedgers, Recording};
 use crate::contract::STANDALONE;
 use crate::options::{parse, NestedChoice};
 use serde_json::json;
@@ -76,7 +76,31 @@ fn choices(arguments: &[&str]) -> Vec<NestedChoice> {
         .choose
 }
 fn run(saved: &Ledger, observed: &Ledger, arguments: &[&str]) -> Recording<bool> {
-    record_candidate(saved, observed, &choices(arguments), &STANDALONE, "shop").unwrap()
+    run_with(saved, observed, &[], arguments)
+}
+/// Run with the ledgers of other packages, as `(package, ledger)`.
+fn run_with(
+    saved: &Ledger,
+    observed: &Ledger,
+    others: &[(&str, &Ledger)],
+    arguments: &[&str],
+) -> Recording<bool> {
+    let others = OtherLedgers {
+        ledgers: others
+            .iter()
+            .map(|(name, ledger)| ((*name).to_owned(), (*ledger).clone()))
+            .collect(),
+        unreadable: Vec::new(),
+    };
+    record_candidate(
+        saved,
+        observed,
+        &others,
+        &choices(arguments),
+        &STANDALONE,
+        "shop",
+    )
+    .unwrap()
 }
 fn recorded(recording: Recording<bool>) -> (Ledger, Vec<String>) {
     match recording {
@@ -117,6 +141,18 @@ fn a_unique_frozen_match_is_recorded_and_only_the_keyword_changes() {
     );
     // The unfrozen V2 stays a draft: recording never freezes another version.
     assert!(candidate.snapshot("shop.money", 2).is_none());
+    assert_eq!(
+        refused(run(&saved, &observed, &[&format!("{TOTAL}=shop.money V2")])),
+        [format!(
+            "shop: refused {TOTAL}: shop.money V2 does not have this field's frozen structure; choose shop.money V1"
+        )]
+    );
+    assert_eq!(
+        refused(run(&saved, &observed, &[&format!("{TOTAL}=shop.tax V1")])),
+        [format!(
+            "shop: refused {TOTAL}: --choose names shop.tax, but the source holds shop.money at this field; use --choose '{TOTAL}=shop.money V1'"
+        )]
+    );
     let mut old = entry(&saved, "shop.order", 1).as_value().clone();
     old["properties"]["total"]["x-type-history-version"] =
         json!({"stable_name": "shop.money", "version": 1});
@@ -172,36 +208,136 @@ fn several_matches_need_a_choice_that_the_source_names() {
     assert_eq!(
         refused(run(&saved, &observed, &[&format!("{TOTAL}=shop.money V3")])),
         [format!(
-            "shop: refused {TOTAL}: shop.money V3 does not have this field's frozen structure; choose shop.money V1 or shop.money V2"
+            "shop: refused {TOTAL}: shop.money V3 does not exist; the versions of shop.money are shop.money V1 and shop.money V2"
         )]
     );
     assert_eq!(
         refused(run(&saved, &observed, &[&format!("{TOTAL}=shop.tax V2")])),
         [format!(
-            "shop: refused {TOTAL}: --choose names shop.tax, but the source holds shop.money at this field; use --choose '{TOTAL}=shop.money V2'"
+            "shop: refused {TOTAL}: --choose names shop.tax, but the source holds shop.money at this field; use --choose '{TOTAL}=shop.money V1' or --choose '{TOTAL}=shop.money V2'"
         )]
     );
 }
 
 #[test]
-fn a_history_of_another_package_needs_the_version_the_source_names() {
+fn a_history_of_another_package_is_decided_by_its_ledger() {
     let saved = ledger(&[("shop.order", 1, order(money()))]);
+    let observed = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
+    let bank = ledger(&[("bank.money", 1, money()), ("bank.money", 2, wide_money())]);
+    let (candidate, lines) = recorded(run_with(&saved, &observed, &[("bank", &bank)], &[]));
+    assert_eq!(lines, [format!("recorded bank.money V1 in {TOTAL}")]);
+    assert_eq!(candidate, observed);
+    // The version the source names counts even when its owner has not frozen it.
+    let bank = ledger(&[("bank.money", 1, wide_money())]);
     let observed = ledger(&[("shop.order", 1, order(version("bank.money", 2, money())))]);
+    let (candidate, lines) = recorded(run_with(&saved, &observed, &[("bank", &bank)], &[]));
     assert_eq!(
-        refused(run(&saved, &observed, &[])),
+        lines,
         [format!(
-            "shop: refused {TOTAL}: bank.money belongs to another package, so record-nested cannot compare its versions; if the stored records were written with bank.money V2, which the source names here, add --choose '{TOTAL}=bank.money V2'"
+            "recorded bank.money V2 in {TOTAL} (not yet frozen)"
         )]
     );
-    let (candidate, lines) = recorded(run(&saved, &observed, &[&format!("{TOTAL}=bank.money V2")]));
-    assert_eq!(lines, [format!("recorded bank.money V2 in {TOTAL}")]);
     assert_eq!(candidate, observed);
+}
+
+#[test]
+fn several_matching_versions_of_another_package_need_a_choice_that_the_source_names() {
+    let saved = ledger(&[("shop.order", 1, order(money()))]);
+    let observed = ledger(&[("shop.order", 1, order(version("bank.money", 2, money())))]);
+    let bank = ledger(&[("bank.money", 1, money()), ("bank.money", 2, money())]);
+    let run = |arguments: &[&str]| run_with(&saved, &observed, &[("bank", &bank)], arguments);
     assert_eq!(
-        refused(run(&saved, &observed, &[&format!("{TOTAL}=bank.money V1")])),
+        refused(run(&[])),
+        [format!(
+            "shop: refused {TOTAL}: bank.money V1 and bank.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names bank.money V2), then add --choose '{TOTAL}=bank.money V1' or --choose '{TOTAL}=bank.money V2'"
+        )]
+    );
+    assert_eq!(
+        refused(run(&[&format!("{TOTAL}=bank.money V1")])),
         [format!(
             "shop: refused {TOTAL}: the source names bank.money V2 here, not the chosen bank.money V1; name bank.money V1 at this field in the source first, then run record-nested again with the same --choose"
         )]
     );
+    assert_eq!(
+        refused(run(&[&format!("{TOTAL}=bank.money V3")])),
+        [format!(
+            "shop: refused {TOTAL}: bank.money V3 is not frozen in the ledger of bank, and the source does not name it here; the versions that can apply are bank.money V1 and bank.money V2"
+        )]
+    );
+    let (candidate, lines) = recorded(run(&[&format!("{TOTAL}=bank.money V2")]));
+    assert_eq!(lines, [format!("recorded bank.money V2 in {TOTAL}")]);
+    assert_eq!(candidate, observed);
+}
+
+#[test]
+fn a_stable_name_that_two_ledgers_define_is_refused() {
+    let saved = ledger(&[("shop.order", 1, order(money()))]);
+    let observed = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
+    let bank = ledger(&[("bank.money", 1, money())]);
+    let unique = "and stable names must be unique; if the stored records were written with bank.money V1, which the source names here, add";
+    assert_eq!(
+        refused(run_with(
+            &saved,
+            &observed,
+            &[("bank", &bank), ("vault", &bank)],
+            &[]
+        )),
+        [format!(
+            "shop: refused {TOTAL}: the ledgers of bank and vault all define bank.money, {unique} --choose '{TOTAL}=bank.money V1'"
+        )]
+    );
+    // This package and another.
+    let saved = ledger(&[
+        ("bank.money", 1, money()),
+        ("shop.order", 1, order(money())),
+    ]);
+    let observed = ledger(&[
+        ("bank.money", 1, money()),
+        ("shop.order", 1, order(version("bank.money", 1, money()))),
+    ]);
+    assert_eq!(
+        refused(run_with(&saved, &observed, &[("bank", &bank)], &[])),
+        [format!(
+            "shop: refused {TOTAL}: the ledgers of shop and bank all define bank.money, {unique} --choose '{TOTAL}=bank.money V1'"
+        )]
+    );
+}
+
+#[test]
+fn without_a_ledger_only_a_first_version_gets_a_ready_choice() {
+    let saved = ledger(&[("shop.order", 1, order(money()))]);
+    let first = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
+    let undefined = "no readable ledger of this or another package defines bank.money";
+    assert_eq!(
+        refused(run(&saved, &first, &[])),
+        [format!(
+            "shop: refused {TOTAL}: {undefined}; if the stored records were written with bank.money V1, which the source names here, add --choose '{TOTAL}=bank.money V1'"
+        )]
+    );
+    let later = ledger(&[("shop.order", 1, order(version("bank.money", 2, money())))]);
+    let refusal = refused(run(&saved, &later, &[]));
+    assert_eq!(
+        refusal,
+        [format!(
+            "shop: refused {TOTAL}: {undefined}, so record-nested cannot compare the versions before bank.money V2; find the version of bank.money that wrote the stored records at this field, name that numbered version at this field in the source first if it is earlier, then add --choose '{TOTAL}=bank.money V<n>'"
+        )]
+    );
+    assert!(!refusal[0].contains("=bank.money V2'"));
+    // A ledger that cannot be read is named.
+    let others = OtherLedgers {
+        ledgers: Vec::new(),
+        unreadable: vec![
+            "/bank/type-history/schemas.json cannot be read: expected value".to_owned(),
+        ],
+    };
+    let refusal = record_candidate(&saved, &later, &others, &[], &STANDALONE, "shop").unwrap();
+    assert!(refused(refusal)[0].contains(&format!(
+        "{undefined} (/bank/type-history/schemas.json cannot be read: expected value), so"
+    )));
+    // The version the source names is the only one a choice can record.
+    let (candidate, lines) = recorded(run(&saved, &later, &[&format!("{TOTAL}=bank.money V2")]));
+    assert_eq!(lines, [format!("recorded bank.money V2 in {TOTAL}")]);
+    assert_eq!(candidate, later);
 }
 
 #[test]
@@ -336,7 +472,11 @@ fn nothing_to_record_is_a_no_op_and_a_stray_choice_is_refused() {
         ("shop.money", 1, money()),
         ("shop.order", 1, order(version("shop.money", 1, money()))),
     ]);
-    assert!(matches!(run(&observed, &observed, &[]), Recording::Nothing));
+    // No line: the caller's unchanged-ledger path validates and reports the no-op.
+    assert_eq!(
+        recorded(run(&observed, &observed, &[])),
+        (observed.clone(), Vec::new())
+    );
     assert_eq!(
         refused(run(&observed, &observed, &[&format!("{TOTAL}=shop.money V1")])),
         [format!(

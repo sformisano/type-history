@@ -4,7 +4,9 @@ use type_history_core::resolved::{
     StorageProfile,
 };
 
-use super::{compare_shapes, readable_path, shape_at_mut, DifferenceCode, PathSegment};
+use super::{
+    compare_shapes, readable_path, record_version_at, shape_at, DifferenceCode, PathSegment,
+};
 
 fn field(name: &str, schema: SchemaShape) -> SchemaField {
     SchemaField {
@@ -638,8 +640,8 @@ fn every_nested_version_finding_path_resolves_in_both_shapes() {
                 ) {
                     continue;
                 }
-                let mut frozen = order(expected.clone()).normalized();
-                let mut observed = order(actual.clone()).normalized();
+                let frozen = order(expected.clone()).normalized();
+                let observed = order(actual.clone()).normalized();
                 let path = [
                     vec![PathSegment::Field {
                         name: "total".into(),
@@ -647,8 +649,8 @@ fn every_nested_version_finding_path_resolves_in_both_shapes() {
                     difference.path.clone(),
                 ]
                 .concat();
-                let frozen = shape_at_mut(&mut frozen, &path);
-                let observed = shape_at_mut(&mut observed, &path);
+                let frozen = shape_at(&frozen, &path);
+                let observed = shape_at(&observed, &path);
                 let readable = readable_path(&path);
                 let (Some(frozen), Some(observed)) = (frozen, observed) else {
                     panic!("{readable} does not resolve in both shapes");
@@ -657,9 +659,36 @@ fn every_nested_version_finding_path_resolves_in_both_shapes() {
                 let recorded = |shape: &SchemaShape| matches!(shape, SchemaShape::Version { .. });
                 match difference.code {
                     DifferenceCode::NestedVersionUnrecorded => {
-                        assert!(!recorded(frozen) && recorded(observed), "{readable}");
+                        assert!(!recorded(&frozen) && recorded(&observed), "{readable}");
+                        // Recording the observed identity wraps exactly the frozen record, once.
+                        let SchemaShape::Version {
+                            stable_name,
+                            version,
+                            ..
+                        } = &observed
+                        else {
+                            unreachable!("checked above");
+                        };
+                        let mut rewritten = order(expected.clone()).normalized();
+                        assert!(record_version_at(
+                            &mut rewritten,
+                            &path,
+                            stable_name,
+                            *version
+                        ));
+                        let mut rewritten = rewritten.normalized();
+                        assert_eq!(
+                            shape_at(&rewritten, &path),
+                            Some(SchemaShape::Version {
+                                stable_name: stable_name.clone(),
+                                version: *version,
+                                value: Box::new(frozen.clone()),
+                            }),
+                            "{readable}"
+                        );
+                        assert!(!record_version_at(&mut rewritten, &path, stable_name, 1));
                     }
-                    _ => assert!(recorded(frozen), "{readable}"),
+                    _ => assert!(recorded(&frozen), "{readable}"),
                 }
                 checked += 1;
             }

@@ -130,7 +130,7 @@ fn an_unrecorded_nested_version_names_the_record_command_or_the_released_steps()
             (changed.clone(), general.clone()),
             (
                 unrecorded.clone(),
-                "the frozen entry predates recorded nested versions; run `cargo type-history record-nested --package shop`".to_owned()
+                "the frozen entry records no version for the nested history at this field; run `cargo type-history record-nested --package shop`".to_owned()
             ),
         ]
     );
@@ -140,7 +140,7 @@ fn an_unrecorded_nested_version_names_the_record_command_or_the_released_steps()
             (changed, general),
             (
                 unrecorded,
-                "the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline".to_owned()
+                "the released ledger records no version for the nested history at this field; record, review, then use the recorded ledger as the baseline".to_owned()
             ),
         ]
     );

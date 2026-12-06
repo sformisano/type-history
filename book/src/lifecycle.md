@@ -109,6 +109,29 @@ nested history versions in older ledgers.
 | `cargo type-history freeze --package invoice-history --type billing.invoice.issued --version 3` | Freeze exactly one ordinary draft or [reset reservation](#reset-and-undo) |
 | `cargo type-history record-nested --package invoice-history` | Record the nested history version in each frozen field that has none; see [record nested history versions](#record-nested-history-versions) |
 
+**Freeze nested histories first.** A frozen entry must not record a version of
+another history of the same package that is not frozen, because a draft can
+change its meaning without changing its structure. `freeze` refuses to freeze
+such an entry, and `reset` and `reset --undo` refuse to leave one behind. Each
+command writes nothing, prints one line for each such field, and exits with
+status 2:
+
+```text
+shop: shop.order V2 $["total"] holds shop.money V2, which is not frozen; freeze shop.money V2 first
+cargo-type-history: freeze wrote nothing; a frozen entry must not record a nested version that is not frozen; follow the lines above, then run it again
+```
+
+Freeze the nested version first, or freeze the whole package. To reset a nested
+version, reset the entries that record it first:
+
+```text
+shop: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 first
+```
+
+A field that already records such a version before the command, such as one that
+`record-nested` marked `(not yet frozen)`, stays allowed. Histories of other
+packages are frozen in their own ledgers and are not checked.
+
 ### Iterate and discard an ordinary draft
 
 WARNING: Editing a draft can make records written with it unreadable. Freeze a
@@ -197,16 +220,20 @@ cargo type-history import --package invoice-history \
 
 Import also compares [recorded nested versions](#record-nested-history-versions).
 A file written before Type History recorded them has no `x-type-history-version`
-keyword on a field that holds another history, so import rejects it and exits with
+keyword on a field that holds another history. Neither has a file written when the
+field's type was not yet a history. Import rejects such a file and exits with
 status 2:
 
 ```text
-cargo-type-history: this file predates recorded nested versions (`x-type-history-version`); import it with the Type History release that wrote it, then upgrade and run `cargo type-history record-nested --package shop`
+cargo-type-history: this file records no version (`x-type-history-version`) for a nested history that the source holds; import it with the Type History release and the source that wrote it, then upgrade and run `cargo type-history record-nested --package shop`
 ```
+
+`import` gives the same message when the package already has a ledger with
+recorded versions and the file differs from it only by the missing keyword.
 
 To bring such a file forward:
 
-1. Import the file with the Type History release that wrote it.
+1. Import the file with the Type History release and the source that wrote it.
 2. Upgrade the Type History crates and the CLI.
 3. Record the nested versions, as the [upgrade steps](#upgrade-a-ledger-with-unrecorded-fields) describe.
 
@@ -220,7 +247,7 @@ history has none either. For each such field, the build fails, and `check` repor
 `nested_version_unrecorded`:
 
 ```text
-shop: nested_version_unrecorded shop.order V1 $["total"]: expected "no recorded version", actual "shop.money V1"; the frozen entry predates recorded nested versions; run `cargo type-history record-nested --package shop`
+shop: nested_version_unrecorded shop.order V1 $["total"]: expected "no recorded version", actual "shop.money V1"; the frozen entry records no version for the nested history at this field; run `cargo type-history record-nested --package shop`
 ```
 
 `record-nested` adds the keyword to these fields and changes nothing else:
@@ -244,7 +271,8 @@ It decides each unrecorded field with one rule:
 | --- | --- |
 | The history is in this package. The version that the source names has the structure of the frozen field, and no other version has it. An unfrozen newest version counts. | The command records that version. If the version is not frozen, its line ends with `(not yet frozen)`. Freeze that version before release. |
 | Several versions of the history have that structure. | The command refuses the field, unless `--choose` names the version for this field. |
-| The history belongs to another package. | The command refuses the field, unless `--choose` names the version for this field. |
+| The history belongs to another package. | The command reads that package's ledger and applies the rows above. The candidates are the versions frozen there, and the version that the source names when it is not frozen there. |
+| More than one ledger defines the stable name, or no readable ledger defines it. | The command refuses the field, unless `--choose` names the version that the source names. When that version is V1, the refusal gives the `--choose` argument. For a later version, the refusal gives a template with `V<n>`, because the command cannot compare the earlier versions. |
 | The version that the source names has another structure. | The command refuses the field, also with `--choose`. If another version has the frozen structure, the refusal names it. Name that version in the source, then run the command again. If no version has it, restore the frozen structure that `check` reports. |
 
 A version that is not yet frozen gives a line such as this one:
@@ -299,8 +327,8 @@ cargo-type-history: record-nested wrote nothing; follow the refusal lines above,
 The command also refuses the run when the source differs from the frozen ledger
 in another way. Run `check`, fix what it reports, then run the command again.
 
-When no field needs a recorded version, the command writes nothing and exits with
-status 0. It skips the validation, so use `check` to confirm the package:
+When no field needs a recorded version, the command validates the package as
+`freeze` does, writes nothing, and exits with status 0:
 
 ```text
 shop: no field needs a recorded nested version; no-op
@@ -367,7 +395,7 @@ with that released ledger reports `nested_version_unrecorded` for each recorded
 field, with this hint:
 
 ```text
-the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline
+the released ledger records no version for the nested history at this field; record, review, then use the recorded ledger as the baseline
 ```
 
 The comparison has no rule that accepts a recorded version against an unrecorded

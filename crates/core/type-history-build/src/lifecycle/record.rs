@@ -9,32 +9,39 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::btree_map::{BTreeMap, Entry};
 use type_history_codegen::diagnostics::{
-    compare_shapes, readable_path, shape_at_mut, DifferenceCode,
+    compare_shapes, readable_path, record_version_at, shape_at, DifferenceCode,
 };
 use type_history_codegen::json_schema::JsonSchemaDocument;
 use type_history_codegen::ledger::HistoryLedger;
-use type_history_core::resolved::SchemaShape;
+use type_history_core::resolved::{SchemaShape, NESTED_VERSION_KEY};
 
 #[cfg(test)]
 mod tests;
 
-const KEYWORD: &str = "x-type-history-version";
-
 /// Result of one all-or-nothing `record-nested` decision.
 #[derive(Debug)]
 pub(crate) enum Recording<M> {
-    /// No frozen field lacks a recorded nested version.
-    Nothing,
     /// One line for each field the run cannot decide; nothing may be written.
     Refused(Vec<String>),
-    /// The complete candidate and one line for each recorded version.
+    /// The complete candidate and one line for each recorded version. With no
+    /// line, the candidate is the saved ledger.
     Recorded(HistoryLedger<M>, Vec<String>),
+}
+
+/// The ledgers of the other packages in the Cargo graph, which define the
+/// nested histories that this package does not.
+pub(crate) struct OtherLedgers<M> {
+    /// Each readable ledger, with its package name.
+    pub(crate) ledgers: Vec<(String, HistoryLedger<M>)>,
+    /// Each ledger file that exists but cannot be read, as `PATH cannot be read: ERROR`.
+    pub(crate) unreadable: Vec<String>,
 }
 
 /// Decide every unrecorded field of one package, or refuse the whole run.
 pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
     saved: &HistoryLedger<M>,
     observed: &HistoryLedger<M>,
+    others: &OtherLedgers<M>,
     choices: &[NestedChoice],
     contract: &ToolContract,
     package: &str,
@@ -44,40 +51,50 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
     let findings = compare_ledgers(saved, observed, false, None, None)?
         .into_iter()
         .filter(|finding| finding.code == unrecorded)
-        .map(|finding| Ok((field_name(&finding)?, finding)))
+        .map(|finding| Ok((Field::of(&finding)?, finding)))
         .collect::<Result<Vec<_>>>()?;
     let mut refusals = Vec::new();
     // A mistyped field must never be ignored silently.
     for choice in choices {
-        if !findings.iter().any(|(field, _)| *field == choice.field) {
+        if !findings.iter().any(|(field, _)| field.name == choice.field) {
             refusals.push(format!(
                 "{package}: refused {}: {} does not need a recorded nested version; `{check}` lists the fields that do",
-                choose_argument(&choice.field, &choice.nested, choice.version),
+                choose_argument(&choice.field, &choice.nested, &choice.version.to_string()),
                 choice.field
             ));
         }
     }
     if findings.is_empty() && refusals.is_empty() {
-        return Ok(Recording::Nothing);
+        return Ok(Recording::Recorded(saved.clone(), Vec::new()));
     }
     let mut shapes = BTreeMap::new();
     let mut lines = Vec::new();
     for (field, finding) in &findings {
-        let (name, version) = (
-            finding.stable_name.clone().unwrap_or_default(),
-            finding.version.unwrap_or_default(),
-        );
-        let frozen = node(saved, &name, version, finding)?;
-        let actual = node(observed, &name, version, finding)?;
+        let (name, version) = (&field.stable_name, field.version);
+        let frozen = node(saved, name, version, finding)?;
+        let actual = node(observed, name, version, finding)?;
         let SchemaShape::Version {
             stable_name: nested,
+            version: current,
             ..
         } = &actual
         else {
-            return Err(format!("{field} does not hold a nested history in the source").into());
+            return Err(format!(
+                "{} does not hold a nested history in the source",
+                field.name
+            )
+            .into());
         };
+        let field = &field.name;
+        let source = Source {
+            frozen: &frozen,
+            actual: &actual,
+            nested,
+            current: *current,
+        };
+        let owner = Owner::find(&source, saved, observed, others, package);
         let choice = choices.iter().find(|choice| choice.field == *field);
-        let chosen = match decide(&frozen, &actual, field, saved, observed, choice, &check) {
+        let chosen = match decide(&source, field, owner.as_ref(), choice, &check) {
             Ok(chosen) => chosen,
             Err(reason) => {
                 refusals.push(format!("{package}: refused {field}: {reason}"));
@@ -86,20 +103,16 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
         };
         let shape = match shapes.entry((name.clone(), version)) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(document(saved, &name, version)?.shape()),
+            Entry::Vacant(entry) => entry.insert(document(saved, name, version)?.shape()),
         };
-        let target = shape_at_mut(shape, &finding.path).ok_or("unresolved nested path")?;
-        let value = std::mem::replace(target, SchemaShape::Bool);
-        *target = SchemaShape::Version {
-            stable_name: nested.clone(),
-            version: chosen,
-            value: Box::new(value),
-        };
-        // A version of another package is frozen there, not here.
-        let unfrozen = observed.entries().contains_key(nested)
-            && saved
-                .snapshot(nested, chosen)
-                .is_none_or(|entry| entry.reset_draft);
+        if !record_version_at(shape, &finding.path, nested, chosen) {
+            return Err("unresolved nested path".into());
+        }
+        // Each version is frozen in its owner's ledger, or not yet.
+        let unfrozen = owner
+            .ok()
+            .and_then(|owner| owner.versions.get(&chosen).map(|(_, frozen)| !frozen))
+            .unwrap_or(false);
         lines.push(format!(
             "recorded {nested} V{chosen} in {field}{}",
             if unfrozen { " (not yet frozen)" } else { "" }
@@ -118,7 +131,7 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
             JsonSchemaDocument::from_shape(&shape.normalized(), entry.schema.identity());
         if !only_keyword_changed(entry.schema.as_value(), rewritten.as_value()) {
             return Ok(Recording::Refused(vec![format!(
-                "{package}: refused {name} V{version}: recording its nested versions would change more than `{KEYWORD}`; nothing was written; please report this as a Type History bug"
+                "{package}: refused {name} V{version}: recording its nested versions would change more than `{NESTED_VERSION_KEY}`; nothing was written; please report this as a Type History bug"
             )]));
         }
         entry.schema = rewritten;
@@ -130,45 +143,128 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
         return Ok(Recording::Refused(vec![format!(
             "{package}: refused: the source also differs from the frozen ledger in ways record-nested does not record (first: {} {}); run `{check}`, fix what it reports, then run record-nested again",
             first.code,
-            field_name(first)?
+            Field::of(first)?.name
         )]));
     }
     Ok(Recording::Recorded(candidate, lines))
 }
 
+/// What the frozen ledger and the source hold at one unrecorded field.
+struct Source<'a> {
+    /// The frozen record, without a recorded version.
+    frozen: &'a SchemaShape,
+    /// The nested version the source holds there.
+    actual: &'a SchemaShape,
+    /// Stable name of that nested history.
+    nested: &'a str,
+    /// The version the source names.
+    current: u32,
+}
+
+/// The one ledger that defines a nested history: this package's or another's.
+struct Owner {
+    /// The package that owns the history; `None` for this package.
+    package: Option<String>,
+    /// Each version that could have written a field's stored records: its
+    /// structure, and whether the owner's ledger froze it.
+    versions: BTreeMap<u32, (SchemaShape, bool)>,
+}
+
+impl Owner {
+    /// Find the ledger that defines `nested`, or say why the versions cannot be compared.
+    fn find<M: Clone + Eq + Serialize + DeserializeOwned>(
+        source: &Source<'_>,
+        saved: &HistoryLedger<M>,
+        observed: &HistoryLedger<M>,
+        others: &OtherLedgers<M>,
+        package: &str,
+    ) -> std::result::Result<Self, String> {
+        let nested = source.nested;
+        let owners = others
+            .ledgers
+            .iter()
+            .filter(|(_, ledger)| ledger.entries().contains_key(nested))
+            .collect::<Vec<_>>();
+        let local = observed.entries().get(nested);
+        match (local, owners.as_slice()) {
+            // A frozen version counts as frozen; an unfrozen one counts as observed.
+            (Some(versions), []) => Ok(Self {
+                package: None,
+                versions: versions
+                    .iter()
+                    .map(|(version, draft)| {
+                        let frozen = saved
+                            .snapshot(nested, *version)
+                            .filter(|entry| !entry.reset_draft);
+                        let entry = frozen.unwrap_or(draft);
+                        (*version, (entry.schema.shape(), frozen.is_some()))
+                    })
+                    .collect(),
+            }),
+            // The version the source names counts as observed when the owner has not frozen it.
+            (None, [(owner, ledger)]) => {
+                let mut versions = ledger.entries()[nested]
+                    .iter()
+                    .filter(|(_, entry)| !entry.reset_draft)
+                    .map(|(version, entry)| (*version, (entry.schema.shape(), true)))
+                    .collect::<BTreeMap<_, _>>();
+                versions
+                    .entry(source.current)
+                    .or_insert_with(|| (source.actual.clone(), false));
+                Ok(Self {
+                    package: Some(owner.clone()),
+                    versions,
+                })
+            }
+            (None, []) => {
+                let unreadable = others
+                    .unreadable
+                    .iter()
+                    .map(|file| format!(" ({file})"))
+                    .collect::<String>();
+                Err(format!(
+                    "no readable ledger of this or another package defines {nested}{unreadable}"
+                ))
+            }
+            (local, _) => {
+                let mut packages = owners
+                    .iter()
+                    .map(|(owner, _)| owner.as_str())
+                    .collect::<Vec<_>>();
+                if local.is_some() {
+                    packages.insert(0, package);
+                }
+                Err(format!(
+                    "the ledgers of {} all define {nested}, and stable names must be unique",
+                    packages.join(" and ")
+                ))
+            }
+        }
+    }
+}
+
 /// The rule for one field. The source names the nested history and its current
 /// version; only that version can pass the final comparison with the source.
-fn decide<M: Clone + Eq + Serialize + DeserializeOwned>(
-    frozen: &SchemaShape,
-    actual: &SchemaShape,
+fn decide(
+    source: &Source<'_>,
     field: &str,
-    saved: &HistoryLedger<M>,
-    observed: &HistoryLedger<M>,
+    owner: std::result::Result<&Owner, &String>,
     choice: Option<&NestedChoice>,
     check: &str,
 ) -> std::result::Result<u32, String> {
-    let SchemaShape::Version {
-        stable_name: nested,
-        version: current,
-        ..
-    } = actual
-    else {
-        unreachable!("the caller passes the nested version node");
-    };
-    let current = *current;
+    let Source {
+        frozen,
+        actual,
+        nested,
+        current,
+    } = *source;
     let named = format!("{nested} V{current}");
-    // Versions of a history of this package whose structure is the frozen field's.
-    // A frozen version counts as frozen; the unfrozen newest version counts as observed.
-    let matching = observed.entries().get(nested).map(|versions| {
-        versions
+    // The versions whose structure is the frozen field's.
+    let matching = owner.ok().map(|owner| {
+        owner
+            .versions
             .iter()
-            .filter(|(version, draft)| {
-                let entry = saved
-                    .snapshot(nested, **version)
-                    .filter(|entry| !entry.reset_draft)
-                    .unwrap_or(draft);
-                same_structure(frozen, &entry.schema.shape())
-            })
+            .filter(|(_, (shape, _))| same_structure(frozen, shape))
             .map(|(version, _)| *version)
             .collect::<Vec<_>>()
     });
@@ -179,7 +275,14 @@ fn decide<M: Clone + Eq + Serialize + DeserializeOwned>(
             .collect::<Vec<_>>()
             .join(separator)
     };
-    let argument = |version| choose_argument(field, nested, version);
+    let argument = |version: u32| choose_argument(field, nested, &version.to_string());
+    let arguments = |versions: &[u32]| {
+        versions
+            .iter()
+            .map(|version| argument(*version))
+            .collect::<Vec<_>>()
+            .join(" or ")
+    };
     if !same_structure(frozen, actual) {
         return Err(match matching.as_deref() {
             Some([]) | None => format!(
@@ -194,9 +297,16 @@ fn decide<M: Clone + Eq + Serialize + DeserializeOwned>(
     let Some(choice) = choice else {
         return match matching.as_deref() {
             Some([only]) if *only == current => Ok(current),
-            None => Err(format!(
-                "{nested} belongs to another package, so record-nested cannot compare its versions; if the stored records were written with {named}, which the source names here, add {}",
+            // Without a ledger, only a first version has no earlier one to rule out.
+            None if current == 1 => Err(format!(
+                "{}; if the stored records were written with {named}, which the source names here, add {}",
+                owner.err().map_or("", String::as_str),
                 argument(current)
+            )),
+            None => Err(format!(
+                "{}, so record-nested cannot compare the versions before {named}; find the version of {nested} that wrote the stored records at this field, name that numbered version at this field in the source first if it is earlier, then add {}",
+                owner.err().map_or("", String::as_str),
+                choose_argument(field, nested, "<n>")
             )),
             Some([]) => Err(format!(
                 "no version of {nested} has this field's frozen structure; run `{check}`, fix what it reports, then run record-nested again"
@@ -204,11 +314,7 @@ fn decide<M: Clone + Eq + Serialize + DeserializeOwned>(
             Some(versions) if versions.contains(&current) => Err(format!(
                 "{} have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names {named}), then add {}",
                 list(versions, " and "),
-                versions
-                    .iter()
-                    .map(|version| argument(*version))
-                    .collect::<Vec<_>>()
-                    .join(" or ")
+                arguments(versions)
             )),
             Some(versions) => Err(format!(
                 "the source names {named} here, but only {} has this field's frozen structure; name that version at this field in the source, then run record-nested again",
@@ -216,12 +322,35 @@ fn decide<M: Clone + Eq + Serialize + DeserializeOwned>(
             )),
         };
     };
-    if choice.nested != *nested {
+    if choice.nested != nested {
+        // Suggest every version that could have written the stored records.
+        let candidates = match matching.as_deref() {
+            Some(versions) if !versions.is_empty() => versions.to_vec(),
+            _ => vec![current],
+        };
         return Err(format!(
             "--choose names {}, but the source holds {nested} at this field; use {}",
             choice.nested,
-            argument(current)
+            arguments(&candidates)
         ));
+    }
+    if let Some(owner) = owner
+        .ok()
+        .filter(|owner| !owner.versions.contains_key(&choice.version))
+    {
+        let existing = owner.versions.keys().copied().collect::<Vec<_>>();
+        return Err(match &owner.package {
+            None => format!(
+                "{nested} V{} does not exist; the versions of {nested} are {}",
+                choice.version,
+                list(&existing, " and ")
+            ),
+            Some(package) => format!(
+                "{nested} V{} is not frozen in the ledger of {package}, and the source does not name it here; the versions that can apply are {}",
+                choice.version,
+                list(&existing, " and ")
+            ),
+        });
     }
     if let Some(versions) = matching
         .as_deref()
@@ -256,21 +385,32 @@ fn same_structure(frozen: &SchemaShape, other: &SchemaShape) -> bool {
     })
 }
 
-/// The field exactly as `check` prints it, which `--choose` repeats.
-fn field_name(finding: &Diagnostic) -> Result<String> {
-    Ok(format!(
-        "{} V{} {}",
-        finding
+/// The entry a finding belongs to, and the field exactly as `check` prints it,
+/// which `--choose` repeats.
+struct Field {
+    stable_name: String,
+    version: u32,
+    name: String,
+}
+
+impl Field {
+    fn of(finding: &Diagnostic) -> Result<Self> {
+        let stable_name = finding
             .stable_name
-            .as_deref()
-            .ok_or("finding without history")?,
-        finding.version.ok_or("finding without version")?,
-        readable_path(&finding.path)
-    ))
+            .clone()
+            .ok_or("finding without history")?;
+        let version = finding.version.ok_or("finding without version")?;
+        let name = format!("{stable_name} V{version} {}", readable_path(&finding.path));
+        Ok(Self {
+            stable_name,
+            version,
+            name,
+        })
+    }
 }
 
 /// The argument to add, quoted for a POSIX shell because paths hold `"`.
-fn choose_argument(field: &str, nested: &str, version: u32) -> String {
+fn choose_argument(field: &str, nested: &str, version: &str) -> String {
     format!(
         "--choose '{}'",
         format!("{field}={nested} V{version}").replace('\'', r"'\''")
@@ -288,33 +428,33 @@ fn document<'a, M: Clone + Eq + Serialize + DeserializeOwned>(
         .schema)
 }
 
-/// The node a finding names; navigation may rewrite a copy, never the ledger.
+/// The node a finding names.
 fn node<M: Clone + Eq + Serialize + DeserializeOwned>(
     ledger: &HistoryLedger<M>,
     name: &str,
     version: u32,
     finding: &Diagnostic,
 ) -> Result<SchemaShape> {
-    let mut shape = document(ledger, name, version)?.shape();
-    Ok(shape_at_mut(&mut shape, &finding.path)
-        .ok_or("unresolved nested path")?
-        .clone())
+    let shape = document(ledger, name, version)?.shape();
+    Ok(shape_at(&shape, &finding.path).ok_or("unresolved nested path")?)
+}
+
+/// A document with every recorded nested version removed.
+pub(super) fn without_recorded_versions(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .filter(|(key, _)| *key != NESTED_VERSION_KEY)
+                .map(|(key, value)| (key.clone(), without_recorded_versions(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_recorded_versions).collect()),
+        other => other.clone(),
+    }
 }
 
 /// The rewrite guard: with every recorded version removed, both documents are equal.
 pub(super) fn only_keyword_changed(old: &Value, new: &Value) -> bool {
-    fn strip(value: &Value) -> Value {
-        match value {
-            Value::Object(object) => Value::Object(
-                object
-                    .iter()
-                    .filter(|(key, _)| *key != KEYWORD)
-                    .map(|(key, value)| (key.clone(), strip(value)))
-                    .collect(),
-            ),
-            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
-            other => other.clone(),
-        }
-    }
-    strip(old) == strip(new)
+    without_recorded_versions(old) == without_recorded_versions(new)
 }

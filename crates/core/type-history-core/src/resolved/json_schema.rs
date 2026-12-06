@@ -1,7 +1,9 @@
 //! JSON Schema adapters for resolved field wire types.
 
 mod presence;
-pub use presence::{apply_named_presence, apply_nested_version};
+pub use presence::{
+    apply_named_presence, apply_nested_version, nested_version_identity, NESTED_VERSION_KEY,
+};
 
 use schemars::{generate::SchemaSettings, JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value;
@@ -91,14 +93,9 @@ impl<T: JsonSchemaField, const LENGTH: usize> JsonSchemaField for [T; LENGTH] {
 /// This preserves schema documentation and custom field adapters. Frozen
 /// lifecycle documents derive separately from the resolved structural shape.
 pub fn export_json_schema<T: JsonSchema>() -> Value {
-    let mut document = SchemaSettings::draft2020_12()
+    SchemaSettings::draft2020_12()
         .with(|settings| settings.inline_subschemas = true)
         .into_generator()
         .into_root_schema_for::<T>()
-        .to_value();
-    // A history's own document is identified by its `$id`, not as a nested version.
-    if let Some(root) = document.as_object_mut() {
-        root.remove(presence::VERSION_KEY);
-    }
-    document
+        .to_value()
 }
