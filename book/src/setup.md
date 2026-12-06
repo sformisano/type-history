@@ -51,6 +51,9 @@ type-history-build = "=0.3.4"
 
 `serde_json` reads and writes the receipt examples; Serde's derives support the [nested records](integration.md#nested-records) used later.
 
+NOTE: Type History turns on `serde_json` features for the whole application.
+Before adding it to an existing application, read [shared JSON library features](integration.md#shared-json-library-features).
+
 Continue with [initializing the schema file](#3-initialize-the-schema-file).
 
 ## 2. Source checkout alternative

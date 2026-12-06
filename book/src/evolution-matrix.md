@@ -145,6 +145,7 @@ whether a test has run.
 | M149 | Checked UUID, decimal, or temporal adapter | S | Enable its feature and construct through `TryFrom`. Native Serde features cannot change its owned encoding |
 | M150 | Tuple arity 13–16 in a history | S | Set `derive_debug = false` and `derive_partial_eq = false`. The choices apply to every retained version; `Clone` remains required |
 | M151 | Attribute macro below a supporting type's `#[derive(Schema)]` | R | Place the macro above the derive, so `Schema` checks the attributes it adds. See [nested records](integration.md#nested-records) for the accepted type attributes |
+| M152 | Another history as a field | S | Name the numbered version, such as `MoneyV1`. The current alias selects the newest version in every retained version, so a change that keeps the structure skips its conversion. See [histories inside other histories](integration.md#histories-inside-other-histories) |
 
 ## Verification and limits
 

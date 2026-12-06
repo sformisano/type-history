@@ -349,3 +349,16 @@ assert_eq!(restored.postal_code, "00100");
     success(&fixture.cli(&["freeze", "--package", PACKAGE]));
     success(&fixture.cargo(&["test", "--lib", "--locked", "--offline"]));
 }
+
+#[test]
+fn nested_history_tutorial_names_numbered_versions_and_converts_in_the_outer_history() {
+    let fixture = fixture();
+    fixture.write("src/lib.rs", documented("example:nested-history/v1.rs"));
+    success(&fixture.cargo(&["build", "--locked", "--offline"]));
+    success(&fixture.cli(&["freeze", "--package", PACKAGE]));
+    // The documented test reads an order stored before either history changed.
+    fixture.write("src/lib.rs", documented("example:nested-history/v2.rs"));
+    success(&fixture.cargo(&["test", "--lib", "--locked", "--offline"]));
+    success(&fixture.cli(&["freeze", "--package", PACKAGE]));
+    success(&fixture.cli(&["check", "--package", PACKAGE]));
+}

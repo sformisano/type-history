@@ -128,6 +128,7 @@ Nested types follow these additional rules:
 - Public supporting records may contain private nested field types.
 - Generated history versions and current aliases can also be nested fields,
   including through `Option`. Their schema is the selected version's structure.
+  Name the numbered version, as [histories inside other histories](#histories-inside-other-histories) explains.
 - The `Schema` derive accepts `#[serde(deny_unknown_fields)]` on the type. It rejects
   every other Serde or Schemars attribute on the type, its fields, and its variants.
 - Place attribute macros, such as `#[serde_as]` from `serde_with`, above `#[derive(Schema)]`.
@@ -141,6 +142,91 @@ Nested types follow these additional rules:
   derive. A derive cannot tell such a helper from an attribute macro. Helper attributes
   on fields and variants are accepted.
 - If a supporting type uses Schemars directly, use `schemars = "=1.2.2"`.
+
+### Histories inside other histories
+
+A history can be a field of another history. For example, an `Order` history can
+hold the total from a `Money` history.
+
+WARNING: A field that names the current alias `Money` can load stored money
+without its conversion. Name the numbered version, such as `MoneyV1`:
+
+<!-- example:nested-history/v1.rs -->
+```rust
+pub mod orders {
+    use type_history::versioned;
+
+    #[versioned(stable_name = "shop.money")]
+    pub struct Money {
+        pub amount: u64,
+        pub currency: String,
+    }
+
+    #[versioned(stable_name = "shop.order.placed")]
+    pub struct Order {
+        pub total: MoneyV1,
+    }
+}
+```
+
+The alias selects the newest `Money` version in every `Order` version, including
+frozen versions.
+Suppose `Money` V2 keeps its field types and requires uppercase currency codes.
+With `pub total: Money`, a stored V1 order loads its total as `MoneyV2`.
+The V1 code `"eur"` stays lowercase, because no `Money` conversion runs.
+The build, `freeze`, and `check` all pass, because the serialized structure is unchanged.
+Only a `Money` version with a different structure fails the build of a frozen
+`Order` version that names the alias.
+
+A numbered version ties each order version to the money version it was written with.
+Stored V1 orders keep loading `MoneyV1` values after `Money` gains more versions.
+To adopt `MoneyV2`, add a field update to `Order` and convert the total in its callback:
+
+<!-- example:nested-history/v2.rs -->
+```rust
+pub mod orders {
+    use std::convert::Infallible;
+    use type_history::versioned;
+
+    #[versioned(stable_name = "shop.money")]
+    pub struct Money {
+        pub amount: u64,
+        #[history(updated_in = v2, previous_type = String, backfill_fn = uppercase)]
+        pub currency: String,
+    }
+
+    fn uppercase(previous: &MoneyV1) -> Result<String, Infallible> {
+        Ok(previous.currency.to_ascii_uppercase())
+    }
+
+    #[versioned(stable_name = "shop.order.placed")]
+    pub struct Order {
+        #[history(updated_in = v2, previous_type = MoneyV1, backfill_fn = current_total)]
+        pub total: MoneyV2,
+    }
+
+    fn current_total(previous: &OrderV1) -> Result<MoneyV2, Infallible> {
+        Ok(MoneyV2 {
+            amount: previous.total.amount,
+            currency: uppercase(&previous.total)?,
+        })
+    }
+
+    #[test]
+    fn stored_orders_convert_their_total() {
+        use type_history::Versioned;
+
+        let stored: Versioned<Order> = serde_json::from_str(
+            r#"{"stable_name":"shop.order.placed","version":1,"payload":{"total":{"amount":5,"currency":"eur"}}}"#,
+        ).unwrap();
+        assert_eq!(Order::from_versioned(stored).unwrap().total.currency, "EUR");
+    }
+}
+```
+
+The callback builds `MoneyV2` itself and reuses the `uppercase` rule.
+Type History converts a `Money` value only when it reads a stored `Money` record.
+It has no public function that converts `MoneyV1` to `MoneyV2`.
 
 ## Enum fields
 
@@ -438,6 +524,34 @@ Run these checks from the repository root:
 cargo test -p invoice-history --test redactable --locked
 cargo test -p cargo-type-history --test standalone compiler::redaction --locked
 ```
+
+## Shared JSON library features
+
+Type History builds `serde_json` with its `arbitrary_precision`, `float_roundtrip`,
+and `raw_value` features. The decoder buffers stored numbers with
+`arbitrary_precision`, so they keep their precision.
+Cargo builds one copy of `serde_json` 1.x for the whole application, with every
+feature that any dependency requests. The application's own `serde_json` code
+therefore runs with these features, and the application cannot turn them off.
+
+The `arbitrary_precision` feature changes how ordinary application types behave.
+These changes affect types that do not use Type History:
+
+- **Floats in buffered types fail to load.** Serde buffers internally tagged enums,
+  untagged enums, and `#[serde(flatten)]` fields. A float inside them fails to load.
+  The error is `invalid type: map, expected f64` or `data did not match any variant`.
+  Integers that fit in 64 bits still load.
+- **An untagged enum can select another variant.** An enum with a float variant and
+  a map variant loads the JSON number `1.5` as the map variant. No error reports it.
+- **`serde_json::Value` numbers change in other formats.** A `Value` writes each
+  number to MessagePack as a map with the key `$serde_json::private::Number`. A value
+  read from earlier MessagePack bytes is written back as different bytes.
+- **`serde_json::Value` numbers keep their text.** The numbers `1.0` and `1.00` are
+  not equal. The number `1.0e2` is written as `1.0e+2`, not `100.0`. A number
+  outside the `f64` range, such as `1e400`, loads.
+
+Before adding Type History to an existing application, search the application and
+its dependencies for these patterns. Then run their tests with the dependency added.
 
 ## Codec guarantees
 
