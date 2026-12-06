@@ -62,6 +62,17 @@ pub(super) fn shape_tokens(shape: &SchemaShape, resolved: &TokenStream) -> Token
             let fields = fields_tokens(fields, resolved);
             quote!(#node::Record(#fields))
         }
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value,
+        } => {
+            let value = shape_tokens(value, resolved);
+            quote!(#node::Version(
+                #resolved::ConstantVersion { stable_name: #stable_name, version: #version },
+                &#value,
+            ))
+        }
         SchemaShape::Enum { variants } => {
             let variants = variants.iter().rev().fold(
                 quote!(#resolved::ConstantVariants::End),

@@ -33,10 +33,11 @@ impl Differences {
         actual: A,
     ) {
         self.0.push(SchemaDifference {
-            code, path: path.to_vec(),
+            code,
+            path: path.to_vec(),
             expected: serde_json::to_value(expected).expect("schema descriptors serialize"),
             actual: serde_json::to_value(actual).expect("schema descriptors serialize"),
-            hint: "Restore the frozen schema and add the next containing-struct version for this change.".to_owned(),
+            hint: code.hint().to_owned(),
         });
     }
 
@@ -95,6 +96,63 @@ impl Differences {
             }
             (SchemaShape::Profile { profile: a }, SchemaShape::Profile { profile: b }) => {
                 self.push(DifferenceCode::ProfileChanged, path, a, b)
+            }
+            (
+                SchemaShape::Version {
+                    stable_name: an,
+                    version: av,
+                    value: a,
+                },
+                SchemaShape::Version {
+                    stable_name: bn,
+                    version: bv,
+                    value: b,
+                },
+            ) => {
+                if (an, av) != (bn, bv) {
+                    self.push(
+                        DifferenceCode::NestedVersionChanged,
+                        path,
+                        format!("{an} V{av}"),
+                        format!("{bn} V{bv}"),
+                    );
+                }
+                self.shape(a, b, path);
+            }
+            // The frozen entry predates recorded versions, or the type became a history later.
+            // Report it by name; the comparison itself stays exact.
+            (
+                SchemaShape::Record { .. },
+                SchemaShape::Version {
+                    stable_name,
+                    version,
+                    value,
+                },
+            ) => {
+                self.push(
+                    DifferenceCode::NestedVersionUnrecorded,
+                    path,
+                    "no recorded version",
+                    format!("{stable_name} V{version}"),
+                );
+                self.shape(expected, value, path);
+            }
+            // The source no longer names a history version where one was recorded.
+            (
+                SchemaShape::Version {
+                    stable_name,
+                    version,
+                    value,
+                },
+                SchemaShape::Record { .. },
+            ) => {
+                self.push(
+                    DifferenceCode::NestedVersionChanged,
+                    path,
+                    format!("{stable_name} V{version}"),
+                    "no recorded version",
+                );
+                self.shape(value, actual, path);
             }
             _ => self.push(DifferenceCode::ShapeKindChanged, path, expected, actual),
         }
@@ -204,6 +262,28 @@ impl Differences {
             (SchemaVariantShape::Tuple { items: a }, SchemaVariantShape::Tuple { items: b }) => {
                 self.tuple(a, b, path);
             }
+            // Normalization stores a record newtype payload as a record variant.
+            // A nested version stays a newtype, so compare it as that payload.
+            (
+                SchemaVariantShape::Record { fields },
+                SchemaVariantShape::Newtype { schema: version },
+            ) if matches!(**version, SchemaShape::Version { .. }) => self.shape(
+                &SchemaShape::Record {
+                    fields: fields.clone(),
+                },
+                version,
+                &child(path, PathSegment::VariantValue),
+            ),
+            (
+                SchemaVariantShape::Newtype { schema: version },
+                SchemaVariantShape::Record { fields },
+            ) if matches!(**version, SchemaShape::Version { .. }) => self.shape(
+                version,
+                &SchemaShape::Record {
+                    fields: fields.clone(),
+                },
+                &child(path, PathSegment::VariantValue),
+            ),
             _ => self.push(DifferenceCode::VariantKindChanged, path, expected, actual),
         }
     }

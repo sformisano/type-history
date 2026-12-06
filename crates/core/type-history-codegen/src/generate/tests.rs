@@ -5,8 +5,8 @@ use syn::{parse_quote, Data, Fields, File, Item};
 use type_history_core::resolved::{FieldPresence, SchemaField, SchemaShape};
 
 use super::{
-    generate_history, generate_history_with_options, GenerationOptions, GenerationPaths,
-    PayloadTraits,
+    generate_history, generate_history_with_options, generate_versioned, GenerationOptions,
+    GenerationPaths, PayloadTraits,
 };
 use crate::{
     history::HistoryPlan,
@@ -189,6 +189,38 @@ fn default_generation_keeps_native_traits_and_unconditional_frozen_guards() {
         .collect::<Vec<_>>();
     assert_eq!(checks.len(), 2);
     assert!(checks.iter().all(|item| item.attrs.is_empty()));
+    // The wire marker carries the version's identity; the version check compares its root.
+    let marker = format!("__TypeHistory{}Wire", generated.latest);
+    let shape = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Impl(item)
+                if item.trait_.is_some()
+                    && item.self_ty.to_token_stream().to_string() == marker =>
+            {
+                item.items.iter().find_map(|item| match item {
+                    syn::ImplItem::Const(item) if item.ident == "SHAPE" => {
+                        Some(item.expr.to_token_stream().to_string())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("the wire marker defines SHAPE");
+    assert!(
+        shape.starts_with(
+            "support :: ConstantShape :: Version (support :: ConstantVersion { stable_name : \"fixture.changed\" , version : 1u32 } , &"
+        ),
+        "{shape}"
+    );
+    let checks = checks
+        .iter()
+        .map(|item| item.to_token_stream().to_string())
+        .collect::<Vec<_>>();
+    assert!(checks[0].contains("Run the frontend history check for details"));
+    assert!(checks[1].contains(":: SHAPE . root () . same"));
 }
 
 #[test]
@@ -386,4 +418,66 @@ fn historical_payloads_carry_record_docs_only_when_derives_can_read_them() {
             ("ChangedV2".to_owned(), true)
         ])
     );
+}
+
+/// List each emitted `TryFrom` impl as its source and destination names.
+fn adjacent_conversions(items: proc_macro2::TokenStream) -> Vec<(String, String)> {
+    syn::parse2::<File>(items)
+        .unwrap()
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Impl(item) => {
+                let (_, path, _) = item.trait_?;
+                let segment = path.segments.last()?;
+                if segment.ident != "TryFrom" {
+                    return None;
+                }
+                let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+                    panic!("TryFrom names its source")
+                };
+                Some((
+                    arguments.args.to_token_stream().to_string(),
+                    item.self_ty.to_token_stream().to_string(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn versioned_bridge_converts_each_adjacent_step_forward_only() {
+    let (input, stable_name) = crate::input::parse(
+        parse_quote!(stable_name = "fixture.changed"),
+        parse_quote! {
+            pub struct Changed {
+                pub secret: String,
+                #[history(added_in = v2, backfill_value = String::new())]
+                pub public: String,
+            }
+        },
+    )
+    .unwrap();
+    let history = HistoryPlan::infer(&input.name, &input.fields)
+        .unwrap()
+        .expand_authorized(
+            &input.name,
+            &input.fields,
+            &stable_name,
+            &ledger(true),
+            &RecordMetadata {},
+        )
+        .unwrap();
+    let versioned = generate_versioned(&input, &stable_name, &history, &paths()).unwrap();
+    let emitted = versioned.to_string();
+    assert!(emitted.contains("type Error = Failure"));
+    assert!(emitted.contains("changed_history_upcast_v1_v2"));
+    // Only V1 to V2: the newest version has no successor and nothing runs backwards.
+    assert_eq!(
+        adjacent_conversions(versioned),
+        vec![("ChangedV1".to_owned(), "ChangedV2".to_owned())]
+    );
+    let generated = generate_history(&input, &stable_name, &history, &paths()).unwrap();
+    assert!(adjacent_conversions(generated.items).is_empty());
 }

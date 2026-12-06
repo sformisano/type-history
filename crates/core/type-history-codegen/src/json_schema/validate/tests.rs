@@ -140,3 +140,47 @@ fn duplicate_names_are_reported_at_escaped_document_paths() {
     .unwrap_err();
     assert_eq!(error.path, "/properties/a~1~0b");
 }
+
+#[test]
+fn only_a_nested_value_carries_a_valid_version_identity() {
+    let cents = SchemaShape::Record {
+        fields: vec![SchemaField {
+            name: "cents".to_owned(),
+            presence: FieldPresence::Required,
+            schema: SchemaShape::U64,
+        }],
+    };
+    let version = |stable_name: &str, version: u32, value: SchemaShape| SchemaShape::Version {
+        stable_name: stable_name.to_owned(),
+        version,
+        value: Box::new(value),
+    };
+    let order = |total: SchemaShape| SchemaShape::Record {
+        fields: vec![SchemaField {
+            name: "total".to_owned(),
+            presence: FieldPresence::Required,
+            schema: total,
+        }],
+    };
+    let root =
+        JsonSchemaDocument::try_from_shape(&version("shop.order", 1, cents.clone()), IDENTITY)
+            .unwrap_err();
+    assert_eq!(
+        (root.path.as_str(), root.reason),
+        ("", JsonSchemaErrorReason::NestedVersion)
+    );
+    JsonSchemaDocument::try_from_shape(&order(version("shop.money", 1, cents.clone())), IDENTITY)
+        .unwrap();
+    for malformed in [
+        version("", 1, cents.clone()),
+        version("Shop.Money", 1, cents.clone()),
+        version("shop.money", 0, cents.clone()),
+        version("shop.money", 1, SchemaShape::U64),
+    ] {
+        let error = JsonSchemaDocument::try_from_shape(&order(malformed), IDENTITY).unwrap_err();
+        assert_eq!(
+            (error.path.as_str(), error.reason),
+            ("/properties/total", JsonSchemaErrorReason::NestedVersion)
+        );
+    }
+}

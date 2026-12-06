@@ -160,8 +160,12 @@ fn public_export_transport_rejects_missing_and_corrupt_rows() {
 
     for (filter, expected) in [
         (
-            "sed '/TYPE_HISTORY_SCHEMA_EXPORT_V2/d'",
+            "sed '/TYPE_HISTORY_SCHEMA_EXPORT_V3/d'",
             "incomplete history export",
+        ),
+        (
+            "sed 's/TYPE_HISTORY_SCHEMA_EXPORT_V3/TYPE_HISTORY_SCHEMA_EXPORT_V2/'",
+            "cargo-type-history: the package's Type History crates print schema export rows in format V2, but this cargo-type-history reads format V3; the Type History crates and cargo-type-history must be the same release, so upgrade them together",
         ),
         ("sed 's/\"kind\":\"u32\"/\"kind\":\"u64\"/g'", "frozen"),
         ("sed 's/{\"kind\":\"u32\"}/{\"kind\":\"tuple\",\"items\":[]}/g'", "tuples require"),

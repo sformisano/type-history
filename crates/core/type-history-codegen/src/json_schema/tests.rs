@@ -603,3 +603,124 @@ fn serde_round_trip_preserves_normalized_bytes() {
     assert_eq!(decoded, document);
     assert_eq!(bytes, document.canonical_bytes().expect("bytes"));
 }
+
+fn money(stable_name: &str, version: u32) -> SchemaShape {
+    SchemaShape::Version {
+        stable_name: stable_name.to_owned(),
+        version,
+        value: Box::new(record(vec![field("cents", SchemaShape::U64)])),
+    }
+}
+
+#[test]
+fn nested_versions_round_trip_and_invalid_identities_are_rejected() {
+    let shape = record(vec![
+        field("total", money("shop.money", 1)),
+        optional_field("refund", money("shop.money", 2)),
+    ]);
+    let document = JsonSchemaDocument::from_shape(&shape, IDENTITY);
+    assert_eq!(document.shape(), shape.clone().normalized());
+    assert_eq!(
+        document.as_value()["properties"]["total"]["x-type-history-version"],
+        json!({"stable_name": "shop.money", "version": 1})
+    );
+    assert_eq!(
+        JsonSchemaDocument::from_normalized(document.as_value().clone()).unwrap(),
+        document
+    );
+    let identity = |value: Value| {
+        let mut changed = document.as_value().clone();
+        changed["properties"]["total"]["x-type-history-version"] = value;
+        changed
+    };
+    let total = "/properties/total";
+    let mut root_keyword = document.as_value().clone();
+    root_keyword["x-type-history-version"] = json!({"stable_name": "shop.order", "version": 1});
+    let mut on_map = document.as_value().clone();
+    on_map["properties"]["total"] = json!({
+        "type": "object", "additionalProperties": {"type": "string"},
+        "x-type-history-version": {"stable_name": "shop.money", "version": 1}
+    });
+    let mut on_array = document.as_value().clone();
+    on_array["properties"]["total"] = json!({
+        "type": "array", "items": {"type": "string"},
+        "x-type-history-version": {"stable_name": "shop.money", "version": 1}
+    });
+    let keyword = || JsonSchemaErrorReason::UnknownKeyword("x-type-history-version".to_owned());
+    let cases = [
+        (root_keyword, "", JsonSchemaErrorReason::NestedVersion),
+        (on_map, total, keyword()),
+        (on_array, total, keyword()),
+        (
+            identity(json!({"stable_name": "shop.money", "version": 0})),
+            total,
+            JsonSchemaErrorReason::NestedVersion,
+        ),
+        (
+            identity(json!({"stable_name": "shop.money", "version": 1, "extra": true})),
+            total,
+            JsonSchemaErrorReason::NestedVersion,
+        ),
+        (
+            identity(json!({"stable_name": "Shop.Money", "version": 1})),
+            total,
+            JsonSchemaErrorReason::NestedVersion,
+        ),
+        (
+            identity(json!({"stable_name": "", "version": 1})),
+            total,
+            JsonSchemaErrorReason::NestedVersion,
+        ),
+        (
+            identity(json!({"stable_name": "shop.money", "version": "1"})),
+            total,
+            JsonSchemaErrorReason::NestedVersion,
+        ),
+    ];
+    for (value, path, reason) in cases {
+        let error = JsonSchemaDocument::from_normalized(value.clone()).expect_err("rejected");
+        assert_eq!(
+            (error.path.as_str(), error.reason),
+            (path, reason),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn an_export_keeps_nested_identities_and_rejects_a_root_one() {
+    // The raw `schema_for!` form of a version: only the field it holds carries an identity.
+    let raw = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OrderV1",
+        "type": "object",
+        "properties": {
+            "total": {
+                "title": "MoneyV1",
+                "type": "object",
+                "x-type-history-version": {"stable_name": "shop.money", "version": 1},
+                "properties": {"cents": {"type": "integer", "format": "uint64", "minimum": 0}},
+                "required": ["cents"],
+                "additionalProperties": false
+            }
+        },
+        "required": ["total"],
+        "additionalProperties": false
+    });
+    let document = JsonSchemaDocument::from_export(raw.clone(), IDENTITY).unwrap();
+    assert_eq!(
+        document,
+        JsonSchemaDocument::from_shape(
+            &record(vec![field("total", money("shop.money", 1))]),
+            IDENTITY
+        )
+    );
+    // No root output carries an identity, so a document that has one is malformed.
+    let mut root = raw;
+    root["x-type-history-version"] = json!({"stable_name": "shop.order", "version": 1});
+    let error = JsonSchemaDocument::from_export(root, IDENTITY).expect_err("rejected");
+    assert_eq!(
+        (error.path.as_str(), error.reason),
+        ("", JsonSchemaErrorReason::NestedVersion)
+    );
+}

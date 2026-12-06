@@ -3,16 +3,44 @@
 use std::collections::BTreeSet;
 
 use type_history_core::resolved::{SchemaField, SchemaShape, SchemaVariantShape};
+use type_history_core::StableName;
 
 use super::{JsonSchemaError, JsonSchemaErrorReason};
 
-pub(super) fn shape(value: &SchemaShape, path: &str) -> Result<(), JsonSchemaError> {
+/// A document describes its own type, which has no nested identity.
+pub(super) fn root(value: &SchemaShape) -> Result<(), JsonSchemaError> {
+    if matches!(value, SchemaShape::Version { .. }) {
+        return Err(JsonSchemaError::at(
+            "",
+            JsonSchemaErrorReason::NestedVersion,
+        ));
+    }
+    shape(value, "")
+}
+
+fn shape(value: &SchemaShape, path: &str) -> Result<(), JsonSchemaError> {
     match value {
         SchemaShape::Option { value } => shape(value, &format!("{path}/anyOf/0")),
         SchemaShape::Sequence { value }
         | SchemaShape::Array { value, .. }
         | SchemaShape::Set { value, .. } => shape(value, &format!("{path}/items")),
         SchemaShape::Map { value } => shape(value, &format!("{path}/additionalProperties")),
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value: inner,
+        } => {
+            if StableName::try_from(stable_name.clone()).is_err()
+                || *version == 0
+                || !matches!(**inner, SchemaShape::Record { .. })
+            {
+                return Err(JsonSchemaError::at(
+                    path,
+                    JsonSchemaErrorReason::NestedVersion,
+                ));
+            }
+            shape(inner, path)
+        }
         SchemaShape::Tuple { items } => tuple(items, path),
         SchemaShape::Record { fields } => record(fields, path),
         SchemaShape::Enum { variants } => {

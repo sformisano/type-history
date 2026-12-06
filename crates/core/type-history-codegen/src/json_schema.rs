@@ -10,7 +10,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use type_history_core::resolved::{SchemaField, SchemaShape};
+use type_history_core::resolved::{SchemaField, SchemaShape, NESTED_VERSION_KEY};
 
 use crate::canonical::{self, CanonicalJsonError};
 
@@ -53,7 +53,7 @@ impl JsonSchemaDocument {
 
     /// Validate and write a resolved structural shape without discarding names.
     pub fn try_from_shape(shape: &SchemaShape, identity: &str) -> Result<Self, JsonSchemaError> {
-        validate::shape(shape, "")?;
+        validate::root(shape)?;
         let mut value = write_node(shape);
         let root = value.as_object_mut().expect("written nodes are objects");
         root.insert(
@@ -214,6 +214,9 @@ pub enum JsonSchemaErrorReason {
     /// A set membership declaration was malformed.
     #[error("`x-type-history-membership` must be a strict tree of nonempty IDs")]
     Membership,
+    /// A nested history identity was malformed, not on a record, or at the document root.
+    #[error("`{}` must give a valid stable name and a positive version on a record held inside another type", NESTED_VERSION_KEY)]
+    NestedVersion,
     /// A profile ID was unknown or used the wrong primitive representation.
     #[error("`x-type-history-profile` must be recognized and match its declared JSON type")]
     Profile,

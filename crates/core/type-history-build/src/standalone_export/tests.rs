@@ -83,7 +83,7 @@ fn missing_duplicate_unexpected_and_incomplete_exports_are_rejected() {
 }
 
 #[test]
-fn malformed_shapes_and_legacy_rows_never_become_authority() {
+fn malformed_shapes_never_become_authority() {
     let field = json!({"name":"owner", "presence":"optional", "schema":{"kind":"string"}});
     for shape in [
         json!({"kind":"record", "fields":[{"name":"nested", "presence":"required", "schema":{"kind":"tuple", "items":[]}}]}),
@@ -93,9 +93,24 @@ fn malformed_shapes_and_legacy_rows_never_become_authority() {
         malformed["versions"][0]["shape"] = shape;
         assert!(decode(&inventory(), &output(&[malformed])).is_err());
     }
-    let legacy = format!("TYPE_HISTORY_SCHEMA_EXPORT_V1\t{}\n", row(ID, &[1, 2]));
-    assert!(decode(&inventory(), legacy.as_bytes())
-        .unwrap_err()
-        .to_string()
-        .contains("incomplete history export"));
+}
+
+#[test]
+fn rows_of_another_release_name_the_release_mismatch() {
+    for version in [1, 2] {
+        let legacy = format!(
+            "TYPE_HISTORY_SCHEMA_EXPORT_V{version}\t{}\n",
+            row(ID, &[1, 2])
+        );
+        assert_eq!(
+            decode(&inventory(), legacy.as_bytes()).unwrap_err().to_string(),
+            format!("the package's Type History crates print schema export rows in format V{version}, but this cargo-type-history reads format V3; the Type History crates and cargo-type-history must be the same release, so upgrade them together")
+        );
+    }
+    let mixed = format!(
+        "TYPE_HISTORY_SCHEMA_EXPORT_V2\t{}\n{}",
+        row(ID, &[1, 2]),
+        String::from_utf8(output(&[row(ID, &[1, 2])])).unwrap()
+    );
+    assert!(decode(&inventory(), mixed.as_bytes()).is_ok());
 }

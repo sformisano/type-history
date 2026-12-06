@@ -4,7 +4,8 @@ use super::normalize::{optional_wrapper, sort_by_canonical_text, unit_constant};
 use super::profiles::PROFILE_KEY;
 use serde_json::{Map, Value};
 use type_history_core::resolved::{
-    FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape,
+    nested_version_identity, FieldPresence, SchemaField, SchemaShape, SchemaVariant,
+    SchemaVariantShape, NESTED_VERSION_KEY,
 };
 
 pub(super) fn write_node(shape: &SchemaShape) -> Value {
@@ -57,6 +58,20 @@ pub(super) fn write_node(shape: &SchemaShape) -> Value {
         }
         SchemaShape::Record { fields } => return write_record(fields),
         SchemaShape::Enum { variants } => return write_enum(variants),
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value,
+        } => {
+            let mut node = write_node(value);
+            node.as_object_mut()
+                .expect("written nodes are objects")
+                .insert(
+                    NESTED_VERSION_KEY.to_owned(),
+                    nested_version_identity(stable_name, *version),
+                );
+            return node;
+        }
     }
     Value::Object(object)
 }

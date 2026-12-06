@@ -39,6 +39,29 @@ configuration, metadata, discovery, and ledger operations separate. Lifecycle
 snapshots for every frontend share `type-history-snapshot` and
 `TYPE_HISTORY_PRIVATE_SNAPSHOT`; neither depends on the contract.
 
+`generate_versioned` also emits `TryFrom<NameV{N}> for NameV{N+1}` for each
+adjacent step of a history. The error type is the frontend's error path. A
+frontend that does not call `generate_versioned` gets no `TryFrom` impls.
+
+A generated version held inside another type carries its stable name and version.
+`ConstantShape::Version` and `SchemaShape::Version` describe it, and the frozen
+document stores it as `x-type-history-version` on the nested object. Only a value
+held inside another type carries it. No root output carries it at its root:
+`resolved_wire_schema()`, `export_json_schema()`, the top-level document of a
+history, and `schemars::schema_for!` of a generated version have no identity at
+the root. The output of a type that holds a history carries the nested identity
+below the root, so it changes from the previous release. A field's
+`JsonSchemaField` schema carries the keyword.
+`JsonSchemaDocument::from_shape` panics, and `try_from_shape` fails, on a root
+`SchemaShape::Version`: for a type that wraps a history, pass its
+`resolved_wire_schema()`, not its `Wire::schema()`. A frontend with an exhaustive
+`match` on `ConstantShape`, `SchemaShape`, `DifferenceCode`, or
+`JsonSchemaErrorReason` must handle the new variants. Generated code names
+`ConstantVersion` and `apply_nested_version` through the support facade. A
+frontend whose facade re-exports a hand-picked list of items, not
+`type_history_core::resolved::*`, must add both. `NESTED_VERSION_KEY` names the
+keyword.
+
 `Declaration::with_source` attaches optional `DeclarationSource` metadata.
 Locations use one-based lines and columns from source discovery. Differences in
 `check --format json` reports point to the containing authored field, with the
@@ -48,9 +71,15 @@ frontends without this metadata.
 Since 0.3.0, the generator support API no longer includes the `SameSchema` trait
 family, the const diagnostic encoder, or the marker parser. `WireNode::schema()`
 defaults to `Self::SHAPE.schema()`. Explicit implementations remain available.
-The standalone schema export build prints one `TYPE_HISTORY_SCHEMA_EXPORT_V2` row
-per history with each version's structural shape. Frozen ledgers and stored
-payload formats remain unchanged.
+The standalone schema export build prints one `TYPE_HISTORY_SCHEMA_EXPORT_V3` row
+per history with each version's structural shape. The row format changes when the
+serialized shape changes; V3 adds `"kind": "version"` for a nested history. The
+Type History crates print these rows and the CLI reads them, so both must be the
+same release. The CLI refuses rows of another release:
+
+```text
+cargo-type-history: the package's Type History crates print schema export rows in format V2, but this cargo-type-history reads format V3; the Type History crates and cargo-type-history must be the same release, so upgrade them together
+```
 
 ## Examples and tests
 

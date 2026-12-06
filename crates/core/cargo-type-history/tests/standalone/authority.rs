@@ -64,7 +64,7 @@ fn frozen_drift_is_observable_only_in_non_strict_development_tests() {
             text(&output)
         );
         if allowed {
-            assert!(text(&output).contains("TYPE_HISTORY_SCHEMA_EXPORT_V2"));
+            assert!(text(&output).contains("TYPE_HISTORY_SCHEMA_EXPORT_V3"));
             assert!(text(&output).contains("\"kind\":\"u64\""));
         } else if strict_mode || arguments.contains(&"--release") {
             assert!(text(&output).contains("unavailable in strict or release builds"));

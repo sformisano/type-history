@@ -38,6 +38,8 @@ mod lifecycle;
 mod lint_scope;
 #[path = "standalone/nested.rs"]
 mod nested;
+#[path = "standalone/nested_versions.rs"]
+mod nested_versions;
 #[path = "standalone/public_documentation.rs"]
 mod public_documentation;
 #[path = "standalone/public_snapshot.rs"]

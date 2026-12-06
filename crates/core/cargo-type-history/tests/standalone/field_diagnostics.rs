@@ -1,5 +1,5 @@
 use super::support::{success, text, Fixture};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const SUPPORT: &str = r#"
 use history_api::{versioned, Schema};
@@ -141,5 +141,34 @@ fn supported_fields_keep_schema_identity_and_serialized_values() {
         value["history_bytes"],
         r#"{"stable_name":"diagnostics.supported","version":1,"payload":{"value":9}}"#
     );
+    // Only a value held inside another type records its history version. No
+    // root carries it, including a newtype around a version and a holder.
+    let bare = &value["history_v1"]["wire"];
+    assert_eq!(bare["kind"], "record");
+    let roots = ["history", "history_v1", "history_newtype"];
+    for root in roots.iter().chain(&["history_holder", "newtype_holder"]) {
+        for export in ["schema", "schema_for"] {
+            let schema = value[root][export].as_object().unwrap();
+            assert!(
+                !schema.contains_key("x-type-history-version"),
+                "{root} {export}"
+            );
+        }
+    }
+    for root in roots {
+        assert_eq!(&value[root]["wire"], bare, "{root}");
+    }
+    let identity = json!({"stable_name": "diagnostics.supported", "version": 1});
+    let recorded = json!({"kind": "version", "stable_name": "diagnostics.supported", "version": 1, "value": bare});
+    for (holder, field) in [("history_holder", "history"), ("newtype_holder", "price")] {
+        let held = &value[holder];
+        for export in ["schema", "schema_for"] {
+            assert_eq!(
+                held[export]["properties"][field]["x-type-history-version"], identity,
+                "{holder} {export}"
+            );
+        }
+        assert_eq!(held["wire"]["fields"][0]["schema"], recorded, "{holder}");
+    }
     println!("FIELD-COMPATIBILITY {value}");
 }

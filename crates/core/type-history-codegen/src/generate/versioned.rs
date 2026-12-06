@@ -23,6 +23,25 @@ pub(super) fn generate(context: &Context<'_>) -> TokenStream {
     });
     let source_function = context.helper("source_version");
     let upgrade_function = context.helper("upgrade_history");
+    // Outer histories reuse each step through the standard trait. The newest
+    // version has no successor, and no step runs backwards.
+    let steps = context.history.transitions().iter().map(|transition| {
+        let source = context.payload(transition.from);
+        let destination = context.payload(transition.to);
+        let function = context.helper(&format!("upcast_v{}_v{}", transition.from, transition.to));
+        let previous = format_ident!("__type_history_previous", span = Span::mixed_site());
+        // The converted value is the stored value, so its own version starts the step.
+        let from = context.version(transition.from);
+        quote! {
+            impl ::core::convert::TryFrom<#source> for #destination {
+                type Error = #error_type;
+
+                fn try_from(#previous: #source) -> ::core::result::Result<Self, Self::Error> {
+                    #function(#previous, #from)
+                }
+            }
+        }
+    });
     let decoding = historical::decode_arms(context, |payload, variant| {
         quote! {
             <#payload as #support::serde::Deserialize<'de>>::deserialize(#deserializer)
@@ -30,6 +49,8 @@ pub(super) fn generate(context: &Context<'_>) -> TokenStream {
         }
     });
     quote! {
+        #(#steps)*
+
         impl #support::serde::Serialize for #historical {
             fn serialize<__TypeHistorySerializer: #support::serde::Serializer>(
                 &self,

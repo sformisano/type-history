@@ -4,8 +4,9 @@ use super::{collections, profiles, JsonSchemaError, JsonSchemaErrorReason};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use type_history_core::resolved::{
-    FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape,
+    FieldPresence, SchemaField, SchemaShape, SchemaVariant, SchemaVariantShape, NESTED_VERSION_KEY,
 };
+use type_history_core::StableName;
 
 /// Read a normalized document into its structural shape.
 pub fn parse(value: &Value) -> Result<SchemaShape, JsonSchemaError> {
@@ -15,10 +16,17 @@ pub fn parse(value: &Value) -> Result<SchemaShape, JsonSchemaError> {
     let mut node = object.clone();
     node.remove("$schema");
     node.remove("$id");
-    parse_node(&node, "").map(SchemaShape::normalized)
+    match parse_node(&node, "")? {
+        // A document describes its own type, which has no nested identity.
+        SchemaShape::Version { .. } => Err(JsonSchemaError::at(
+            "",
+            JsonSchemaErrorReason::NestedVersion,
+        )),
+        shape => Ok(shape.normalized()),
+    }
 }
 
-const NODE_KEYWORDS: [&str; 17] = [
+const NODE_KEYWORDS: [&str; 18] = [
     "type",
     "format",
     "minimum",
@@ -35,6 +43,7 @@ const NODE_KEYWORDS: [&str; 17] = [
     "oneOf",
     "uniqueItems",
     collections::MEMBERSHIP_KEY,
+    NESTED_VERSION_KEY,
     profiles::PROFILE_KEY,
 ];
 
@@ -251,10 +260,37 @@ fn parse_object(
             value: Box::new(parse_node(value, &format!("{path}/additionalProperties"))?),
         });
     }
-    keys(&["type", "properties", "required", "additionalProperties"])?;
-    Ok(SchemaShape::Record {
+    keys(&[
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        NESTED_VERSION_KEY,
+    ])?;
+    let record = SchemaShape::Record {
         fields: parse_fields(object, path)?,
-    })
+    };
+    let Some(identity) = object.get(NESTED_VERSION_KEY) else {
+        return Ok(record);
+    };
+    let invalid = || JsonSchemaError::at(path, JsonSchemaErrorReason::NestedVersion);
+    let identity = identity.as_object().filter(|identity| identity.len() == 2);
+    let identity = identity.ok_or_else(invalid)?;
+    let stable_name = identity.get("stable_name").and_then(Value::as_str);
+    let version = identity.get("version").and_then(Value::as_u64);
+    let version = version.and_then(|version| u32::try_from(version).ok());
+    match (stable_name, version) {
+        (Some(stable_name), Some(version))
+            if version > 0 && StableName::try_from(stable_name.to_owned()).is_ok() =>
+        {
+            Ok(SchemaShape::Version {
+                stable_name: stable_name.to_owned(),
+                version,
+                value: Box::new(record),
+            })
+        }
+        _ => Err(invalid()),
+    }
 }
 
 fn parse_fields(
