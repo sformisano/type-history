@@ -202,12 +202,10 @@ pub fn field_impl_for_derived(name: &Ident, support: &TokenStream) -> TokenStrea
             fn json_schema(
                 #generator: &mut #support::schemars::SchemaGenerator,
             ) -> #support::schemars::Schema {
-                let mut schema = <#name as #support::schemars::JsonSchema>::json_schema(#generator);
                 #support::apply_nested_version(
-                    &mut schema,
+                    <#name as #support::schemars::JsonSchema>::json_schema(#generator),
                     &<<#name as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
-                );
-                schema
+                )
             }
         }
     }

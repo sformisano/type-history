@@ -32,16 +32,16 @@ pub fn apply_named_presence(schema: &mut Schema, shape: &ConstantShape) {
 /// Record a nested history version on the schema of a value held inside another type.
 ///
 /// Field contracts call this; a type's own schema never carries the identity.
+/// It takes and returns the schema, so generated code binds no local name.
 #[doc(hidden)]
-pub fn apply_nested_version(schema: &mut Schema, shape: &ConstantShape) {
-    let (Some(object), ConstantShape::Version(identity, _)) = (schema.as_object_mut(), shape)
-    else {
-        return;
-    };
-    object.insert(
-        NESTED_VERSION_KEY.to_owned(),
-        nested_version_identity(identity.stable_name, identity.version),
-    );
+pub fn apply_nested_version(mut schema: Schema, shape: &ConstantShape) -> Schema {
+    if let (Some(object), ConstantShape::Version(identity, _)) = (schema.as_object_mut(), shape) {
+        object.insert(
+            NESTED_VERSION_KEY.to_owned(),
+            nested_version_identity(identity.stable_name, identity.version),
+        );
+    }
+    schema
 }
 
 /// Keyword that records a nested history version on the object a field holds.
@@ -165,15 +165,15 @@ mod tests {
             &Record::<Fields>::SHAPE,
         );
         let identity = json!({"stable_name": "shop.money", "version": 2});
-        let mut field = schemars::json_schema!({"type": "object", "properties": {}});
-        apply_nested_version(&mut field, &money);
+        let field = schemars::json_schema!({"type": "object", "properties": {}});
+        let mut field = apply_nested_version(field, &money);
         assert_eq!(field.as_value()["x-type-history-version"], identity);
         // A newtype's own schema inherits the identity from its field; the root drops it.
         apply_named_presence(&mut field, &money);
         assert!(field.as_value().get("x-type-history-version").is_none());
         assert_eq!(field.as_value()["required"], json!(["z"]));
-        let mut plain = schemars::json_schema!({"type": "object", "properties": {}});
-        apply_nested_version(&mut plain, &Record::<Fields>::SHAPE);
+        let plain = schemars::json_schema!({"type": "object", "properties": {}});
+        let plain = apply_nested_version(plain, &Record::<Fields>::SHAPE);
         assert!(plain.as_value().get("x-type-history-version").is_none());
     }
 }
