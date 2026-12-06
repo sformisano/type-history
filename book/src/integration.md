@@ -130,6 +130,16 @@ Nested types follow these additional rules:
   including through `Option`. Their schema is the selected version's structure.
 - The `Schema` derive accepts `#[serde(deny_unknown_fields)]` on the type. It rejects
   every other Serde or Schemars attribute on the type, its fields, and its variants.
+- Place attribute macros, such as `#[serde_as]` from `serde_with`, above `#[derive(Schema)]`.
+  Rust expands them first, so `Schema` checks the attributes they add. A macro below
+  the derive could change the Serde format after `Schema` read the type, so `Schema`
+  rejects it.
+- The other type attributes that `Schema` accepts are documentation, lints, derives,
+  `deprecated`, `must_use`, `non_exhaustive`, `repr`, `rustfmt` and `clippy` tool
+  attributes, and [Redactable helpers](#redactable-integration).
+- `Schema` rejects every other type attribute, including a helper attribute of another
+  derive. A derive cannot tell such a helper from an attribute macro. Helper attributes
+  on fields and variants are accepted.
 - If a supporting type uses Schemars directly, use `schemars = "=1.2.2"`.
 
 ## Enum fields

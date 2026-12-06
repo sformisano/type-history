@@ -144,6 +144,7 @@ whether a test has run.
 | M148 | Finite float or logical adapter profile change | R | Width, profile, and admitted domain are contract identity. Change them through a new version |
 | M149 | Checked UUID, decimal, or temporal adapter | S | Enable its feature and construct through `TryFrom`. Native Serde features cannot change its owned encoding |
 | M150 | Tuple arity 13–16 in a history | S | Set `derive_debug = false` and `derive_partial_eq = false`. The choices apply to every retained version; `Clone` remains required |
+| M151 | Attribute macro below a supporting type's `#[derive(Schema)]` | R | Place the macro above the derive, so `Schema` checks the attributes it adds. See [nested records](integration.md#nested-records) for the accepted type attributes |
 
 ## Verification and limits
 

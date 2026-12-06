@@ -162,3 +162,101 @@ fn declarations_reject_unsupported_enum_and_record_authoring() {
         );
     }
 }
+
+// A derive receives the attribute macros below it unexpanded. One of them can
+// add Serde attributes after `Schema` has recorded the type's structure.
+#[test]
+fn schema_rejects_an_attribute_macro_that_expands_after_the_derive() {
+    let fixture = fixture();
+    fixture.write(
+        "../wire-macros/Cargo.toml",
+        "[package]\nname='wire-macros'\nversion='0.0.0'\nedition='2021'\n[workspace]\n[lib]\nproc-macro=true\n",
+    );
+    fixture.write(
+        "../wire-macros/src/lib.rs",
+        r##"use proc_macro::{TokenStream, TokenTree};
+
+// Add the rename after the remaining attributes, where Serde's derives accept it.
+#[proc_macro_attribute]
+pub fn uppercase(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut tokens = item.into_iter().collect::<Vec<_>>();
+    let mut index = 0;
+    while matches!(tokens.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
+        index += 2;
+    }
+    let rename: TokenStream = "#[serde(rename_all = \"UPPERCASE\")]".parse().unwrap();
+    tokens.splice(index..index, rename);
+    tokens.into_iter().collect()
+}
+
+#[proc_macro_attribute]
+pub fn unchanged(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+"##,
+    );
+    let manifest = fixture.read("Cargo.toml");
+    fixture.write(
+        "Cargo.toml",
+        &manifest.replace(
+            "serde_json = \"1.0.149\"",
+            "serde_json = \"1.0.149\"\nwire-macros = { path = \"../wire-macros\" }",
+        ),
+    );
+    success(&fixture.cargo(&["generate-lockfile", "--offline"]));
+    const DERIVES: &str =
+        "#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]";
+    for (attributes, expected) in [
+        // Below the derive, the rename reaches Serde but not the recorded schema.
+        (
+            format!("#[derive(history_api::Schema)] #[wire_macros::uppercase] {DERIVES}"),
+            "Schema cannot check this type attribute",
+        ),
+        (
+            format!("#[derive(history_api::Schema)] #[wire_macros::unchanged] {DERIVES}"),
+            "Schema cannot check this type attribute",
+        ),
+        // Above the derive, `Schema` receives and rejects the added attribute.
+        (
+            format!("#[wire_macros::uppercase] #[derive(history_api::Schema)] {DERIVES}"),
+            "Schema supports only",
+        ),
+    ] {
+        for item in [
+            "pub struct Address { pub city: String }",
+            "pub struct Address(pub String, pub u32);",
+            "pub enum Address { Known { city: String } }",
+        ] {
+            fixture.write("src/lib.rs", &format!("{attributes} {item}"));
+            failure(
+                &fixture.cargo(&["build", "--locked", "--offline"]),
+                expected,
+            );
+        }
+    }
+    // An attribute macro above the derive expands first, so `Schema` checks its output.
+    fixture.write(
+        "src/lib.rs",
+        &format!(
+            r#"#[wire_macros::unchanged]
+/// A delivery address.
+#[derive(history_api::Schema)]
+#[allow(dead_code)]
+#[non_exhaustive]
+{DERIVES}
+#[serde(deny_unknown_fields)]
+pub struct Address {{ pub city: String }}
+
+#[history_api::versioned(stable_name = "shop.delivery.address")]
+pub struct Delivery {{ pub address: Address }}
+
+#[test]
+fn recorded_names_match_stored_names() {{
+    let stored = serde_json::to_value(Delivery {{ address: Address {{ city: "Rome".into() }} }}).unwrap();
+    assert_eq!(stored, serde_json::json!({{ "address": {{ "city": "Rome" }} }}));
+}}
+"#
+        ),
+    );
+    success(&fixture.cargo(&["test", "--lib", "--locked", "--offline"]));
+}
