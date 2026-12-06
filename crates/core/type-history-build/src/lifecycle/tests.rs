@@ -1,5 +1,5 @@
 //! Candidate invariants tested without replacing public CLI proofs.
-use super::candidate::{compare_frozen, reset_candidate};
+use super::candidate::{compare_frozen, import_matches_source, reset_candidate};
 use crate::contract::STANDALONE;
 use crate::options::{self as args, LifecycleOptions as Options};
 use crate::Result;
@@ -174,4 +174,50 @@ fn metadata_and_unrelated_shape_remain_frozen_during_reset() {
         TestBaseline::from_entries(entries, SchemaIdentity::new(STANDALONE.schema_id_prefix))
             .unwrap();
     assert!(compare_frozen(&reset, &changed).is_err());
+}
+#[test]
+fn an_import_that_predates_recorded_nested_versions_says_how_to_bring_it_forward() {
+    use type_history_core::resolved::{FieldPresence, SchemaField, SchemaShape};
+    let identity = SchemaIdentity::new(STANDALONE.schema_id_prefix);
+    let order = |total: SchemaShape| {
+        let shape = SchemaShape::Record {
+            fields: vec![SchemaField {
+                name: "total".into(),
+                presence: FieldPresence::Required,
+                schema: total,
+            }],
+        };
+        let snapshot = Snapshot {
+            metadata: TestMetadata {
+                label: TestLabel::Original,
+            },
+            schema: JsonSchemaDocument::from_shape(&shape, &identity.schema_id("shop.order")),
+            reset_draft: false,
+        };
+        TestBaseline::from_entries(
+            BTreeMap::from([("shop.order".into(), BTreeMap::from([(1, snapshot)]))]),
+            identity.clone(),
+        )
+        .unwrap()
+    };
+    let old = order(SchemaShape::U64);
+    let observed = order(SchemaShape::Version {
+        stable_name: "shop.money".into(),
+        version: 1,
+        value: Box::new(SchemaShape::Record { fields: Vec::new() }),
+    });
+    assert!(import_matches_source(&observed, &observed, &STANDALONE, "shop").is_ok());
+    let money = order(SchemaShape::Record { fields: Vec::new() });
+    assert_eq!(
+        import_matches_source(&money, &observed, &STANDALONE, "shop")
+            .unwrap_err()
+            .to_string(),
+        "this file predates recorded nested versions (`x-type-history-version`); import it with the Type History release that wrote it, then upgrade and run `cargo type-history record-nested --package shop`"
+    );
+    assert_eq!(
+        import_matches_source(&old, &observed, &STANDALONE, "shop")
+            .unwrap_err()
+            .to_string(),
+        "import must contain the complete compiler-resolved retained inventory and shapes"
+    );
 }

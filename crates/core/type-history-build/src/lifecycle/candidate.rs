@@ -6,6 +6,7 @@ use crate::options::LifecycleOptions;
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
 use std::path::Path;
+use type_history_codegen::diagnostics::DifferenceCode;
 use type_history_codegen::ledger::HistoryLedger;
 
 pub(crate) fn compare_frozen<M: Clone + Eq + Serialize + DeserializeOwned>(
@@ -122,4 +123,28 @@ pub(crate) fn import_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
         }
     }
     Ok(imported)
+}
+/// An imported file must equal the source. A file written before nested versions
+/// were recorded never does, so say how to bring it forward.
+pub(crate) fn import_matches_source<M: Clone + Eq + Serialize + DeserializeOwned>(
+    imported: &HistoryLedger<M>,
+    observed: &HistoryLedger<M>,
+    contract: &ToolContract,
+    package: &str,
+) -> Result<()> {
+    if imported.entries() == observed.entries() {
+        return Ok(());
+    }
+    let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
+    if compare_ledgers(imported, observed, false, None, None)?
+        .iter()
+        .any(|finding| finding.code == unrecorded)
+    {
+        return Err(format!(
+            "this file predates recorded nested versions (`x-type-history-version`); import it with the Type History release that wrote it, then upgrade and run `cargo {} record-nested --package {package}`",
+            contract.command
+        )
+        .into());
+    }
+    Err("import must contain the complete compiler-resolved retained inventory and shapes".into())
 }

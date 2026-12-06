@@ -16,7 +16,10 @@ use type_history_codegen::ledger::{HistoryLedger, SchemaIdentity};
 
 mod candidate;
 mod check;
-use candidate::{compare_frozen, freeze_candidate, import_candidate, reset_candidate};
+mod record;
+use candidate::{
+    compare_frozen, freeze_candidate, import_candidate, import_matches_source, reset_candidate,
+};
 pub use check::{execute_check, run_with_check};
 #[cfg(test)]
 mod tests;
@@ -112,16 +115,47 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
         ops,
     )?
     .ledger;
+    let mut recorded = Vec::new();
     let candidate = match options.action {
         Action::Freeze => freeze_candidate(&before, &observed, options, contract)?,
+        Action::RecordNested => {
+            match record::record_candidate(
+                &before,
+                &observed,
+                &options.choose,
+                contract,
+                &package.name,
+            )? {
+                record::Recording::Nothing => {
+                    snapshot.ensure_fresh()?;
+                    transaction.ensure_original()?;
+                    println!(
+                        "{}: no field needs a recorded nested version; no-op",
+                        package.name
+                    );
+                    return Ok(());
+                }
+                record::Recording::Refused(lines) => {
+                    for line in &lines {
+                        eprintln!("{line}");
+                    }
+                    return Err(
+                        "record-nested wrote nothing; follow the refusal lines above, then run it again"
+                            .into(),
+                    );
+                }
+                record::Recording::Recorded(candidate, lines) => {
+                    recorded = lines;
+                    candidate
+                }
+            }
+        }
         Action::Reset => {
             compare_frozen(&preliminary, &observed)?;
             preliminary
         }
         Action::Import => {
-            if preliminary.entries() != observed.entries() {
-                return Err("import must contain the complete compiler-resolved retained inventory and shapes".into());
-            }
+            import_matches_source(&preliminary, &observed, contract, &package.name)?;
             preliminary
         }
         Action::Check => unreachable!("read-only check handled before acquiring a mutation lock"),
@@ -141,6 +175,13 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     (ops.discover)(&copied_root, Admission::Ordinary)?;
     export::validate(&snapshot, &package.name, &copied_root, options, contract)?;
     transaction.commit(&candidate, &snapshot)?;
+    if options.action == Action::RecordNested {
+        for line in &recorded {
+            println!("{}: {line}", package.name);
+        }
+        println!("{}: nested versions committed and read back", package.name);
+        return Ok(());
+    }
     println!(
         "{}: {:?} committed and read back",
         package.name, options.action

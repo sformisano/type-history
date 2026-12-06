@@ -18,6 +18,18 @@ pub enum Action {
     Reset,
     /// Validate and install an explicit complete retained baseline.
     Import,
+    /// Record the nested history version of each frozen field that predates recorded versions.
+    RecordNested,
+}
+/// One author decision for `record-nested`: the nested version a frozen field holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NestedChoice {
+    /// The field exactly as `check` prints it: stable name, `V<n>` and path.
+    pub field: String,
+    /// Stable name of the nested history.
+    pub nested: String,
+    /// Version of the nested history whose rules wrote the stored records.
+    pub version: u32,
 }
 /// Validated package, history, and Cargo selectors.
 #[derive(Clone, Debug)]
@@ -32,6 +44,8 @@ pub struct LifecycleOptions {
     pub undo: bool,
     /// Explicit import file.
     pub from: Option<PathBuf>,
+    /// Nested versions chosen for `record-nested`, one per field.
+    pub choose: Vec<NestedChoice>,
     /// Cargo feature selection.
     pub features: Option<String>,
     /// Disable Cargo default features for metadata, compiler export, and validation.
@@ -82,7 +96,7 @@ pub(crate) fn feature_tokens(list: &str) -> impl Iterator<Item = &str> {
 /// Describe the frontend's fixed command and selector spelling.
 pub fn usage(contract: &ToolContract) -> String {
     format!(
-        "cargo {} <init|freeze|check|reset|import> --package NAME\nfreeze/reset: --{} EXACT_NAME --version N; reset: --undo\nimport: --from FILE\ncheck: --released-baseline FILE (requires --package NAME); --format json\nCargo selection: --no-default-features; --features FEATURES; --target TRIPLE\ncheck without --package checks initialized workspace libraries read-only",
+        "cargo {} <init|freeze|check|reset|import|record-nested> --package NAME\nfreeze/reset: --{} EXACT_NAME --version N; reset: --undo\nimport: --from FILE\nrecord-nested: --choose 'STABLE_NAME V<n> PATH=NESTED_NAME V<n>' (repeatable; the field as check prints it)\ncheck: --released-baseline FILE (requires --package NAME); --format json\nCargo selection: --no-default-features; --features FEATURES; --target TRIPLE\ncheck without --package checks initialized workspace libraries read-only",
         contract.command, contract.selector
     )
 }
@@ -115,7 +129,7 @@ pub fn parse(
     let action = match args.first().map(String::as_str) {
         Some("init") => Action::Init, Some("freeze") => Action::Freeze,
         Some("check") => Action::Check, Some("reset") => Action::Reset,
-        Some("import") => Action::Import,
+        Some("import") => Action::Import, Some("record-nested") => Action::RecordNested,
         Some("update") => return Err(format!("cargo {} update was removed; use cargo {} freeze --package NAME (or explicit init/import for a missing ledger)", contract.command, contract.command).into()),
         _ => return Err(usage.into()),
     };
@@ -125,6 +139,7 @@ pub fn parse(
         selected: None,
         undo: false,
         from: None,
+        choose: Vec::new(),
         features: None,
         no_default_features: false,
         target: None,
@@ -157,6 +172,13 @@ pub fn parse(
             }
             "--version" => set(&mut version, positive(&value)?, "version")?,
             "--from" => set(&mut options.from, PathBuf::from(value), "from")?,
+            "--choose" => {
+                let choice = nested_choice(&value)?;
+                if options.choose.iter().any(|seen| seen.field == choice.field) {
+                    return Err(format!("duplicate --choose for {}", choice.field).into());
+                }
+                options.choose.push(choice);
+            }
             "--features" => set(&mut options.features, value, "features")?,
             "--target" => {
                 named_target(&value)?;
@@ -192,6 +214,9 @@ pub fn parse(
     if options.from.is_some() && action != Action::Import {
         return Err("--from is only valid for import".into());
     }
+    if !options.choose.is_empty() && action != Action::RecordNested {
+        return Err("--choose is only valid for record-nested".into());
+    }
     if action == Action::Import && options.from.is_none() {
         return Err("import requires --from FILE".into());
     }
@@ -209,6 +234,30 @@ fn positive(value: &str) -> Result<u32> {
         return Err("versions must be canonical positive u32 integers".into());
     }
     Ok(result)
+}
+/// Split at the last `=`: a field name in the path may itself contain `=`.
+fn nested_choice(value: &str) -> Result<NestedChoice> {
+    let invalid = || {
+        format!("--choose takes the field as check prints it, `=`, then the nested version, for example --choose 'shop.order V1 $[\"total\"]=shop.money V2'; got {value:?}")
+    };
+    let (field, nested) = value.rsplit_once('=').ok_or_else(invalid)?;
+    let mut parts = field.splitn(3, ' ');
+    let (Some(name), Some(field_version), Some(path)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(invalid().into());
+    };
+    let (nested, version) = nested.rsplit_once(' ').ok_or_else(invalid)?;
+    let version = version.strip_prefix('V').ok_or_else(invalid)?;
+    let field_version = field_version.strip_prefix('V').ok_or_else(invalid)?;
+    if name.is_empty() || nested.is_empty() || !path.starts_with('$') {
+        return Err(invalid().into());
+    }
+    positive(field_version).map_err(|_| invalid())?;
+    Ok(NestedChoice {
+        field: field.to_owned(),
+        nested: nested.to_owned(),
+        version: positive(version).map_err(|_| invalid())?,
+    })
 }
 fn exact_stable_name(value: &str) -> Result<()> {
     if value.is_empty() || value.contains(['*', '?', '[', ']']) {
@@ -228,7 +277,7 @@ pub(crate) fn named_target(value: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Action};
+    use super::{parse, Action, NestedChoice};
     use crate::contract::STANDALONE;
     use std::ffi::OsString;
 
@@ -271,6 +320,92 @@ mod tests {
             contract
         )
         .is_err());
+    }
+
+    fn record_nested(choices: &[&str]) -> crate::Result<Option<super::LifecycleOptions>> {
+        let mut arguments = vec!["record-nested", "--package", "shop"];
+        for choice in choices {
+            arguments.extend(["--choose", choice]);
+        }
+        parse(arguments.into_iter().map(OsString::from), &STANDALONE)
+    }
+
+    #[test]
+    fn record_nested_takes_repeatable_choices_split_at_the_last_equals_sign() {
+        let options = record_nested(&[
+            r#"shop.order V1 $["total"]=shop.money V2"#,
+            r#"shop.order V3 $["a=b"].option_value=bank.money V10"#,
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.action, Action::RecordNested);
+        assert_eq!(
+            options.choose,
+            [
+                NestedChoice {
+                    field: r#"shop.order V1 $["total"]"#.into(),
+                    nested: "shop.money".into(),
+                    version: 2,
+                },
+                NestedChoice {
+                    field: r#"shop.order V3 $["a=b"].option_value"#.into(),
+                    nested: "bank.money".into(),
+                    version: 10,
+                },
+            ]
+        );
+        assert!(record_nested(&[]).unwrap().unwrap().choose.is_empty());
+    }
+
+    #[test]
+    fn record_nested_rejects_malformed_duplicate_and_misplaced_choices() {
+        for malformed in [
+            r#"shop.order V1 $["total"]"#,
+            r#"shop.order V1 $["total"]=shop.money"#,
+            r#"shop.order V1 $["total"]=shop.money 2"#,
+            r#"shop.order V1 $["total"]=shop.money V0"#,
+            r#"shop.order V1 $["total"]=shop.money V02"#,
+            r#"shop.order $["total"]=shop.money V2"#,
+            r#"shop.order V1 total=shop.money V2"#,
+            r#"=shop.money V2"#,
+        ] {
+            let error = record_nested(&[malformed]).unwrap_err().to_string();
+            assert!(
+                error.starts_with("--choose takes the field as check prints it"),
+                "{error}"
+            );
+        }
+        let total = r#"shop.order V1 $["total"]=shop.money V2"#;
+        let other = r#"shop.order V1 $["total"]=shop.money V1"#;
+        assert_eq!(
+            record_nested(&[total, other]).unwrap_err().to_string(),
+            r#"duplicate --choose for shop.order V1 $["total"]"#
+        );
+        for misplaced in [
+            vec!["freeze", "-p", "shop", "--choose", total],
+            vec!["check", "--choose", total],
+        ] {
+            assert_eq!(
+                parse(misplaced.into_iter().map(OsString::from), &STANDALONE)
+                    .unwrap_err()
+                    .to_string(),
+                "--choose is only valid for record-nested"
+            );
+        }
+        for invalid in [
+            vec!["record-nested"],
+            vec![
+                "record-nested",
+                "-p",
+                "shop",
+                "--type",
+                "shop.order",
+                "--version",
+                "1",
+            ],
+        ] {
+            assert!(parse(invalid.into_iter().map(OsString::from), &STANDALONE).is_err());
+        }
     }
 }
 

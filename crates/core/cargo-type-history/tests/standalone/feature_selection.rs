@@ -430,6 +430,7 @@ fn public_api_compatibility() {
         selected: None,
         undo: false,
         from: None,
+        choose: Vec::new(),
         features: None,
         no_default_features: false,
         target: None,
