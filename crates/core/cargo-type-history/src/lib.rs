@@ -5,9 +5,9 @@
 //! record a version before storing data with it. `reset` reopens the highest
 //! frozen version so a later exact `freeze` can replace it. Use it only for
 //! disposable experimental data. `import` installs an existing complete history.
-//! `record-nested` records, once, which version of a nested history each field
-//! holds when its ledger was frozen before such versions were recorded; `check`
-//! names the command when a field needs it.
+//! `record-nested` records, once, which version of a nested history a frozen
+//! field holds when the ledger records none, such as a ledger frozen before such
+//! versions were recorded; `check` names the command when a field needs it.
 //!
 //! The binary passes its arguments to [`run`]. See the
 //! [lifecycle guide](https://github.com/sformisano/type-history/blob/v0.3.4/book/src/lifecycle.md)

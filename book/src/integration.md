@@ -299,8 +299,11 @@ The frozen entry holds a record with no recorded version, so the build fails.
 - Keep the `Schema` record in the frozen `Order` versions. Adopt the new history
   in the next `Order` version with a field update.
 - Record the version with [`record-nested`](lifecycle.md#record-nested-history-versions).
-  The command records the version of the new history that has the frozen
-  structure. Choose this only when the stored values mean what that version means.
+  The field must name the version of the new history that has the frozen
+  structure, such as `MoneyV1`. The command records that version. If that version
+  is not frozen yet, the command's line ends with `(not yet frozen)`. Freeze it
+  before release. Choose this only when
+  the stored values mean what that version means.
 
 **Sets.** A generated version does not implement `SetMembership`, so it cannot be
 the element of a `HashSet` or `BTreeSet` field. Hold nested history values in a

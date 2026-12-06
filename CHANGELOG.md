@@ -7,13 +7,13 @@
 - `check` reports two new codes, `nested_version_changed` and `nested_version_unrecorded`, each with its own hint. The build error for a frozen field lists the nested versions that the field records and points to the check.
 - No root output carries the new keyword. `resolved_wire_schema()`, `export_json_schema()`, the top-level document of a history, and `schemars::schema_for!` of a generated version are unchanged. A ledger with no nested history stays byte-for-byte identical.
 - Each history implements `TryFrom` from every version to the next, such as `MoneyV2::try_from(money_v1)`. It runs the same conversion as a historical read and returns `DecodeError`. An outer history's callback can reuse the nested history's conversion. See [adopt a newer nested version](book/src/integration.md#adopt-a-newer-nested-version).
-- Add `cargo type-history record-nested --package NAME [--choose '...']`. It records the nested version once in fields frozen before this change, and it writes all or nothing. See [record nested history versions](book/src/lifecycle.md#record-nested-history-versions).
-- `import` stays strict. It rejects a ledger file without recorded nested versions, and its message gives the order of steps.
+- Add `cargo type-history record-nested --package NAME [--choose 'STABLE_NAME V<n> PATH=NESTED_NAME V<n>']`, such as `--choose 'shop.order V1 $["total"]=shop.money V1'`. It records the nested version once in fields frozen before this change, and it writes all or nothing. A refused run writes nothing and exits with status 2. See [record nested history versions](book/src/lifecycle.md#record-nested-history-versions).
+- `import` stays strict. It rejects a ledger file in which a field that holds another history has no recorded version. Its message gives the order of steps.
 - The released-baseline comparison has no new rule. After recording, a released ledger from an earlier release reports `nested_version_unrecorded`. Record, review the ledger change, then use the recorded ledger as the baseline. See [released baselines and recorded nested versions](book/src/lifecycle.md#released-baselines-and-recorded-nested-versions).
 - A generated history version cannot be a set element, because it does not implement `SetMembership`. The book now says so.
 - Breaking changes:
   - `ConstantShape`, `SchemaShape`, `DifferenceCode`, and `JsonSchemaErrorReason` each gain a variant. An exhaustive `match` in another crate stops compiling.
-  - `Action` gains a variant for `record-nested`, and `LifecycleOptions` changes for `--choose`.
+  - `Action` gains the `RecordNested` variant. `LifecycleOptions` gains the public field `choose`, a list of the new type `NestedChoice`, so a `LifecycleOptions` struct literal must set it.
   - A handwritten `impl From<MoneyV1> for MoneyV2` or `impl TryFrom<MoneyV1> for MoneyV2` now conflicts with the generated `TryFrom` (E0119). Remove it.
   - A ledger with a field that holds another history and has no recorded version fails the build. Run `record-nested` once for each such package.
   - Earlier releases cannot read a ledger that contains `x-type-history-version`. Upgrade the crates and the CLI together.

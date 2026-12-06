@@ -197,9 +197,18 @@ cargo type-history import --package invoice-history \
 
 Import also compares [recorded nested versions](#record-nested-history-versions).
 A file written before Type History recorded them has no `x-type-history-version`
-keyword on a field that holds another history, so import rejects it. Its message
-gives the order of steps: import the file with the release that wrote it,
-upgrade, then run `record-nested`.
+keyword on a field that holds another history, so import rejects it and exits with
+status 2:
+
+```text
+cargo-type-history: this file predates recorded nested versions (`x-type-history-version`); import it with the Type History release that wrote it, then upgrade and run `cargo type-history record-nested --package shop`
+```
+
+To bring such a file forward:
+
+1. Import the file with the Type History release that wrote it.
+2. Upgrade the Type History crates and the CLI.
+3. Record the nested versions, as the [upgrade steps](#upgrade-a-ledger-with-unrecorded-fields) describe.
 
 ### Record nested history versions
 
@@ -220,33 +229,53 @@ shop: nested_version_unrecorded shop.order V1 $["total"]: expected "no recorded 
 cargo type-history record-nested --package shop
 ```
 
+It prints one line for each recorded version, then a final line:
+
+```text
+shop: recorded shop.money V1 in shop.order V1 $["total"]
+shop: nested versions committed and read back
+```
+
 The nested history and its current version come from the compiled source at each
-field. The command decides each unrecorded field with one rule:
+field. The command records only the version that the source names at the field.
+It decides each unrecorded field with one rule:
 
 | Situation | Result |
 | --- | --- |
-| The history is in this package, and exactly one of its versions has the structure of the frozen field. An unfrozen newest version counts. | The command records that version. If the version is not frozen, its line says `(not yet frozen)`. |
-| Several versions of the history have that structure. | The command refuses the run, unless `--choose` names the version for this field. |
-| The history belongs to another package. | The command refuses the run, unless `--choose` names the version for this field. It accepts only the version that the source names at the field. |
-| The field also differs in structure from the source. | The command refuses the run. Fix the structure first. |
+| The history is in this package. The version that the source names has the structure of the frozen field, and no other version has it. An unfrozen newest version counts. | The command records that version. If the version is not frozen, its line ends with `(not yet frozen)`. Freeze that version before release. |
+| Several versions of the history have that structure. | The command refuses the field, unless `--choose` names the version for this field. |
+| The history belongs to another package. | The command refuses the field, unless `--choose` names the version for this field. |
+| The version that the source names has another structure. | The command refuses the field, also with `--choose`. If another version has the frozen structure, the refusal names it. Name that version in the source, then run the command again. If no version has it, restore the frozen structure that `check` reports. |
 
-The source must name the version that the command records. If the source names
-another version, the command refuses and tells you to name the numbered version
-in the source first. Then run the command again. A `--choose` value that differs
-from the version in the source is refused the same way.
+A version that is not yet frozen gives a line such as this one:
+
+```text
+shop: recorded shop.money V1 in shop.order V1 $["total"] (not yet frozen)
+```
 
 **Choose a version:** `--choose` names the version for one field. Its left side
-is the finding exactly as `check` prints it: stable name, version, and path. After
-the last `=`, give the nested version. Quote the argument, because the path
-contains `$` and quotes:
+is the field exactly as `check` prints it: stable name, version, and path. After
+the last `=`, give the stable name and version of the nested history. Quote the
+argument, because the path contains `$` and quotes:
 
 ```sh
 cargo type-history record-nested --package shop \
-  --choose 'shop.order V1 $["total"]=1'
+  --choose 'shop.order V1 $["total"]=shop.money V1'
 ```
 
 Repeat `--choose` for each field that needs it. Choose the version whose rules
 wrote the stored records of that field. The tool cannot find this out for you.
+
+The source must name the chosen version at the field. If it names another
+version, the command refuses the field:
+
+```text
+shop: refused shop.order V1 $["total"]: the source names shop.money V2 here, not the chosen shop.money V1; name shop.money V1 at this field in the source first, then run record-nested again with the same --choose
+```
+
+Name the chosen version in the source, such as `MoneyV1`, then run the command
+again with the same `--choose`. The command also refuses a `--choose` for a field
+that does not need a recorded version, so a mistyped field cannot go unnoticed.
 
 WARNING: If the stored records of one field were written under the rules of more
 than one version, no recorded version is correct for all of them. Type History
@@ -254,10 +283,28 @@ cannot repair those records.
 
 **All or nothing:** One run decides every unrecorded field of the package.
 The command writes only when it has decided every field and the result passes the
-same validation as `freeze`. It then prints one line for each recorded version.
-If it refuses a field, it writes nothing. It prints one line for each undecided
-field, with the exact `--choose` argument to add, and exits with status 2. When
-no field needs a recorded version, it reports `no-op`.
+same validation as `freeze`.
+
+If it refuses a field, it writes nothing. It prints one `refused` line for each
+refused field, then a final line, and exits with status 2. Each `refused` line
+says what to change: the source, a `--choose` argument, or both. When a
+`--choose` argument can decide the field, the line gives that argument exactly.
+For example:
+
+```text
+shop: refused shop.order V1 $["total"]: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names shop.money V2), then add --choose 'shop.order V1 $["total"]=shop.money V1' or --choose 'shop.order V1 $["total"]=shop.money V2'
+cargo-type-history: record-nested wrote nothing; follow the refusal lines above, then run it again
+```
+
+The command also refuses the run when the source differs from the frozen ledger
+in another way. Run `check`, fix what it reports, then run the command again.
+
+When no field needs a recorded version, the command writes nothing and exits with
+status 0. It skips the validation, so use `check` to confirm the package:
+
+```text
+shop: no field needs a recorded nested version; no-op
+```
 
 The command also refuses a result that changes more than the keyword. Review the
 ledger diff before you commit it: each changed entry gains only
@@ -269,15 +316,21 @@ Follow these steps once for each package whose frozen entries hold another histo
 
 1. Update the Type History crates and the CLI to the same release.
 2. Run `cargo type-history check --package NAME`. Note each `nested_version_unrecorded` finding.
-3. Make sure that each of these fields names the version whose rules wrote its
-   stored records. If a field names the current alias, and the alias now selects a
-   later version, name the numbered version instead.
-4. Run `cargo type-history record-nested --package NAME`.
-5. If the command refuses fields, confirm the version for each field. Add the
-   `--choose` arguments that it prints, and run the command again.
-6. Run `check` again. It reports no finding.
-7. Review the ledger diff. Each changed entry gains only `x-type-history-version`.
-8. Commit the ledger.
+3. For each of these fields, find the version of the nested history whose rules
+   wrote its stored records.
+4. Make the source name that version at the field. If the field names the current
+   alias, such as `Money`, and the alias now selects a later version, name the
+   numbered version instead, such as `MoneyV1`. Until you do, `check` can also
+   report other differences under that field, such as `field_added`.
+5. Run `cargo type-history record-nested --package NAME`.
+6. If the command refuses fields, follow each `refused` line. Change the source
+   where a line asks for it. Add a `--choose` argument only for the version that
+   you found in step 3. Run the command again until it prints
+   `nested versions committed and read back`.
+7. If a recorded line ends with `(not yet frozen)`, freeze that version before release.
+8. Run `check` again. It reports no finding.
+9. Review the ledger diff. Each changed entry gains only `x-type-history-version`.
+10. Commit the ledger.
 
 If CI compares the package with a released ledger, also follow the
 [order of steps for a released baseline](#released-baselines-and-recorded-nested-versions).
@@ -339,7 +392,8 @@ Two codes concern a history held inside another history:
   and the source holds another version, another history, or a record that is not
   a history version.
 - `nested_version_unrecorded`: the frozen field records no version, and the source
-  holds a history version. Its hint names `record-nested`.
+  holds a history version. In the comparison with the working ledger, its hint
+  names `record-nested`.
 
 Their `expected` and `actual` values name a version, such as `"shop.money V1"`,
 or say `"no recorded version"`.
