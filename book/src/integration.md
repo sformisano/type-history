@@ -344,9 +344,12 @@ the source names at the field. They do not catch these cases:
   conversion callback, or an edited draft, changes what stored records mean
   without a finding.
 - **A nested history that no readable ledger and no local package defines.** For
-  example, its ledger cannot be parsed, or another frontend owns it. `freeze` and
-  `reset` print a note line for such a field and cannot check that the version is
-  frozen.
+  example, its ledger cannot be parsed, another frontend owns it, or a Git or
+  registry dependency declares it and has not frozen it. `freeze` and `reset`
+  print a note line for such a field and cannot check that the version is frozen.
+- **A stable name that two other packages use.** `freeze` and `reset` check such a
+  name against the ledgers that define it. They do not find a second package that
+  declares the name and has not frozen it.
 - **A dependent package outside the Cargo graph of the command.** `reset` checks
   the frozen entries of the packages in its own workspace and dependencies only.
   It cannot see a package in another workspace that records the version.
