@@ -110,8 +110,9 @@ nested history versions in older ledgers.
 | `cargo type-history record-nested --package invoice-history` | Record the nested history version in each frozen field that has none; see [record nested history versions](#record-nested-history-versions) |
 
 **Freeze nested histories first.** A frozen entry must not record a version of
-another history of the same package that is not frozen, because a draft can
-change its meaning without changing its structure. `freeze` refuses to freeze
+another history that is not frozen, because a draft can change its meaning
+without changing its structure. This holds for histories of the same package and
+of other packages. `freeze` refuses to freeze
 such an entry, and `reset` and `reset --undo` refuse to leave one behind. Each
 command writes nothing, prints one line for each such field, and exits with
 status 2:
@@ -128,9 +129,30 @@ version, reset the entries that record it first:
 shop: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 first
 ```
 
+When the nested history belongs to another package of the workspace or of its
+dependencies, the command reads that package's ledger. The version must be frozen
+there, and the line names the package:
+
+```text
+orders: shop.order V2 $["total"] holds shop.money V2, which is not frozen in package money; freeze shop.money V2 there first
+```
+
+A `reset` of a version that a frozen entry of another package records is refused
+in the same way:
+
+```text
+money: package orders: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 in orders first
+```
+
+When no readable ledger defines the nested history, the command cannot check it.
+It continues and prints one note line for each such field:
+
+```text
+shop: note: shop.order V1 $["total"] holds bank.money V2; no readable ledger defines bank.money, so this command cannot check that bank.money V2 is frozen
+```
+
 A field that already records such a version before the command, such as one that
-`record-nested` marked `(not yet frozen)`, stays allowed. Histories of other
-packages are frozen in their own ledgers and are not checked.
+`record-nested` marked `(not yet frozen)`, stays allowed.
 
 ### Iterate and discard an ordinary draft
 
@@ -190,6 +212,15 @@ reservation. Undo does not edit source; a schema mismatch leaves the reservation
 ```sh
 cargo type-history reset --undo --package invoice-history \
   --type billing.invoice.issued --version 3
+```
+
+A reservation made before Type History recorded nested versions saved a schema
+without them, so undo cannot restore it. For a field that holds another history,
+undo refuses and gives the exact `freeze` command that closes the reservation
+instead:
+
+```text
+cargo-type-history: frozen history shape changed: shop.order V2; the reset reservation records no version for the nested history at this field, so undo cannot restore it; close the reservation with `cargo type-history freeze --package shop --type shop.order --version 2`
 ```
 
 ### Import a complete history
@@ -320,7 +351,7 @@ says what to change: the source, a `--choose` argument, or both. When a
 For example:
 
 ```text
-shop: refused shop.order V1 $["total"]: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names shop.money V2), then add --choose 'shop.order V1 $["total"]=shop.money V1' or --choose 'shop.order V1 $["total"]=shop.money V2'
+shop: refused shop.order V1 $["total"]: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; the source names shop.money V2 here; if that version wrote them, add --choose 'shop.order V1 $["total"]=shop.money V2'; if another one did, name it at this field in the source first, then run record-nested again with its --choose
 cargo-type-history: record-nested wrote nothing; follow the refusal lines above, then run it again
 ```
 
@@ -340,9 +371,13 @@ ledger diff before you commit it: each changed entry gains only
 
 ### Upgrade a ledger with unrecorded fields
 
-Follow these steps once for each package whose frozen entries hold another history:
+Follow these steps once for each package whose frozen entries hold another history.
+Record a package's local dependencies before the package itself, because
+`record-nested` reads the ledger of the package that owns each nested history.
 
-1. Update the Type History crates and the CLI to the same release.
+1. Update the Type History crates and the CLI to the same release. The CLI reads
+   the schema export rows that the crates print, and it refuses rows of another
+   release.
 2. Run `cargo type-history check --package NAME`. Note each `nested_version_unrecorded` finding.
 3. For each of these fields, find the version of the nested history whose rules
    wrote its stored records.
@@ -365,6 +400,11 @@ If CI compares the package with a released ledger, also follow the
 
 Older releases of Type History cannot read a ledger that contains
 `x-type-history-version`. The crates and the CLI must use the same release.
+
+A published library crate with unrecorded fields fails its own build until it
+records them. Its maintainers must run `record-nested` and publish a new release
+before crates that depend on it can build. A dependent crate cannot repair the
+ledger of a dependency.
 
 ### Compare with a released ledger
 

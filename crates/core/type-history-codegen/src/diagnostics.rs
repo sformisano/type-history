@@ -68,7 +68,7 @@ impl DifferenceCode {
     pub const fn hint(self) -> &'static str {
         match self {
             Self::NestedVersionChanged => {
-                "Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version."
+                "Make the field hold the nested version recorded in the frozen entry, by its numbered name and not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version."
             }
             Self::NestedVersionUnrecorded => {
                 "The frozen entry records no version for the nested history at this field; record it with the frontend's record-nested command."
@@ -254,6 +254,109 @@ fn variant_at_mut<'a>(
 fn field_mut<'a>(fields: &'a mut [SchemaField], name: &str) -> Option<&'a mut SchemaShape> {
     let field = fields.iter_mut().find(|field| field.name == name)?;
     Some(&mut field.schema)
+}
+
+/// One nested history version inside a shape: its path, as [`compare_shapes`]
+/// reports it, and its stable name and version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NestedVersion {
+    /// Route from the shape's root to the version node.
+    pub path: Vec<PathSegment>,
+    /// Stable name of the nested history.
+    pub stable_name: String,
+    /// Version number of the nested history.
+    pub version: u32,
+}
+
+/// Every nested history version inside a shape, in path order.
+pub fn nested_versions(shape: &SchemaShape) -> Vec<NestedVersion> {
+    let mut found = Vec::new();
+    walk_versions(shape, &mut Vec::new(), &mut found);
+    found
+}
+
+fn walk_versions(shape: &SchemaShape, path: &mut Vec<PathSegment>, found: &mut Vec<NestedVersion>) {
+    match shape {
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value,
+        } => {
+            found.push(NestedVersion {
+                path: path.clone(),
+                stable_name: stable_name.clone(),
+                version: *version,
+            });
+            walk_versions(value, path, found);
+        }
+        SchemaShape::Option { value } => walk_child(PathSegment::OptionValue, value, path, found),
+        SchemaShape::Sequence { value } => {
+            walk_child(PathSegment::SequenceItem, value, path, found)
+        }
+        SchemaShape::Array { value, .. } => walk_child(PathSegment::ArrayItem, value, path, found),
+        SchemaShape::Map { value } => walk_child(PathSegment::MapValue, value, path, found),
+        SchemaShape::Set { value, .. } => walk_child(PathSegment::SetItem, value, path, found),
+        SchemaShape::Tuple { items } => walk_items(items, path, found),
+        SchemaShape::Record { fields } => walk_fields(fields, path, found),
+        SchemaShape::Enum { variants } => {
+            for variant in variants {
+                path.push(PathSegment::Variant {
+                    name: variant.name.clone(),
+                });
+                match &variant.shape {
+                    SchemaVariantShape::Unit => {}
+                    SchemaVariantShape::Newtype { schema } => {
+                        walk_child(PathSegment::VariantValue, schema, path, found)
+                    }
+                    SchemaVariantShape::Tuple { items } => walk_items(items, path, found),
+                    SchemaVariantShape::Record { fields } => walk_fields(fields, path, found),
+                }
+                path.pop();
+            }
+        }
+        SchemaShape::Bool
+        | SchemaShape::I8
+        | SchemaShape::I16
+        | SchemaShape::I32
+        | SchemaShape::I64
+        | SchemaShape::I128
+        | SchemaShape::U8
+        | SchemaShape::U16
+        | SchemaShape::U32
+        | SchemaShape::U64
+        | SchemaShape::U128
+        | SchemaShape::String
+        | SchemaShape::Bytes
+        | SchemaShape::Profile { .. } => {}
+    }
+}
+
+fn walk_child(
+    segment: PathSegment,
+    shape: &SchemaShape,
+    path: &mut Vec<PathSegment>,
+    found: &mut Vec<NestedVersion>,
+) {
+    path.push(segment);
+    walk_versions(shape, path, found);
+    path.pop();
+}
+
+fn walk_items(items: &[SchemaShape], path: &mut Vec<PathSegment>, found: &mut Vec<NestedVersion>) {
+    for (index, item) in items.iter().enumerate() {
+        walk_child(PathSegment::TupleItem { index }, item, path, found);
+    }
+}
+
+fn walk_fields(
+    fields: &[SchemaField],
+    path: &mut Vec<PathSegment>,
+    found: &mut Vec<NestedVersion>,
+) {
+    for field in fields {
+        let name = field.name.clone();
+        walk_child(PathSegment::Field { name }, &field.schema, path, found);
+    }
 }
 
 fn json_name(name: &str) -> String {

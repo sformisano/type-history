@@ -1,28 +1,41 @@
 //! Pure candidate algorithms preserve frozen shapes, metadata, and reservations.
 use super::check::{compare_ledgers, explain_unrecorded, record_nested_hint};
-use super::record::without_recorded_versions;
+use super::record::{without_recorded_versions, OtherLedgers};
 use crate::check_report::{CheckCode, DiagnosticCode};
 use crate::contract::ToolContract;
 use crate::options::LifecycleOptions;
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
-use std::collections::BTreeSet;
 use std::path::Path;
-use type_history_codegen::diagnostics::{compare_shapes, readable_path, shape_at, DifferenceCode};
-use type_history_codegen::json_schema::JsonSchemaDocument;
+use type_history_codegen::diagnostics::{nested_versions, readable_path, DifferenceCode};
 use type_history_codegen::ledger::HistoryLedger;
-use type_history_core::resolved::{SchemaShape, NESTED_VERSION_KEY};
+use type_history_core::resolved::NESTED_VERSION_KEY;
 
 /// Refuse the first difference between the frozen ledger and the source, with
-/// the same hint as `check`.
+/// the same hint as `check`. `undone` is the reservation that `reset --undo`
+/// closes: when it records no nested version, only an exact `freeze` closes it.
 pub(crate) fn compare_frozen<M: Clone + Eq + Serialize + DeserializeOwned>(
     saved: &HistoryLedger<M>,
     observed: &HistoryLedger<M>,
     contract: &ToolContract,
     package: &str,
+    undone: Option<&(String, u32)>,
 ) -> Result<()> {
     let mut findings = compare_ledgers(saved, observed, false, None, None)?;
     explain_unrecorded(&mut findings, &record_nested_hint(contract, package));
+    if let Some((stable_name, version)) = undone {
+        let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
+        for finding in findings.iter_mut().filter(|finding| {
+            finding.code == unrecorded
+                && finding.stable_name.as_ref() == Some(stable_name)
+                && finding.version == Some(*version)
+        }) {
+            finding.hint = format!(
+                "the reset reservation records no version for the nested history at this field, so undo cannot restore it; close the reservation with `cargo {} freeze --package {package} --{} {stable_name} --version {version}`",
+                contract.command, contract.selector
+            );
+        }
+    }
     if let Some(finding) = findings.first() {
         let stable_name = finding.stable_name.as_deref().unwrap_or("<unknown>");
         let version = finding.version.unwrap_or_default();
@@ -45,7 +58,7 @@ pub(crate) fn freeze_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
     contract: &ToolContract,
     package: &str,
 ) -> Result<HistoryLedger<M>> {
-    compare_frozen(saved, observed, contract, package)?;
+    compare_frozen(saved, observed, contract, package, None)?;
     if options.selected.is_none()
         && saved
             .entries()
@@ -179,64 +192,145 @@ fn unrecorded_import(contract: &ToolContract, package: &str) -> String {
     )
 }
 
-/// Each link from a frozen entry to a version of a history of this package
-/// that the same ledger has not frozen, as (entry, path, nested version).
-fn unfrozen_links<M: Clone + Eq + Serialize + DeserializeOwned>(
-    ledger: &HistoryLedger<M>,
-    observed: &HistoryLedger<M>,
-) -> Result<BTreeSet<(String, String, String)>> {
-    let mut links = BTreeSet::new();
-    for (stable_name, versions) in ledger.entries() {
-        for (version, entry) in versions.iter().filter(|(_, entry)| !entry.reset_draft) {
-            let shape = entry.schema.shape();
-            // Each recorded version differs from the same document without it.
-            let plain = JsonSchemaDocument::from_normalized(without_recorded_versions(
-                entry.schema.as_value(),
-            ))?
-            .shape();
-            for difference in compare_shapes(&shape, &plain) {
-                let Some(SchemaShape::Version {
-                    stable_name: nested,
-                    version: number,
-                    ..
-                }) = shape_at(&shape, &difference.path)
-                else {
-                    continue;
-                };
-                let frozen = ledger
-                    .snapshot(&nested, number)
-                    .is_some_and(|nested| !nested.reset_draft);
-                if observed.entries().contains_key(&nested) && !frozen {
-                    links.insert((
-                        format!("{stable_name} V{version}"),
-                        readable_path(&difference.path),
-                        format!("{nested} V{number}"),
-                    ));
-                }
-            }
-        }
-    }
-    Ok(links)
+/// One nested version that a frozen entry records: the entry, the path as
+/// `check` prints it, and the nested history's stable name and version.
+#[derive(Clone, PartialEq, Eq)]
+struct Link {
+    entry: String,
+    path: String,
+    nested: String,
+    version: u32,
 }
 
-/// A frozen entry must not newly record an unfrozen version of a history of
-/// this package: a draft can change meaning without changing structure. Links
-/// that the ledger held before the command stay allowed.
-pub(crate) fn new_unfrozen_links<M: Clone + Eq + Serialize + DeserializeOwned>(
+impl Link {
+    fn named(&self) -> String {
+        format!("{} V{}", self.nested, self.version)
+    }
+}
+
+/// Every link from a frozen entry of `ledger`.
+fn links<M: Clone + Eq + Serialize + DeserializeOwned>(ledger: &HistoryLedger<M>) -> Vec<Link> {
+    let mut links = Vec::new();
+    for (stable_name, versions) in ledger.entries() {
+        for (version, entry) in versions.iter().filter(|(_, entry)| !entry.reset_draft) {
+            links.extend(
+                nested_versions(&entry.schema.shape())
+                    .into_iter()
+                    .map(|found| Link {
+                        entry: format!("{stable_name} V{version}"),
+                        path: readable_path(&found.path),
+                        nested: found.stable_name,
+                        version: found.version,
+                    }),
+            );
+        }
+    }
+    links
+}
+
+fn frozen_in<M: Clone + Eq + Serialize + DeserializeOwned>(
+    ledger: &HistoryLedger<M>,
+    stable_name: &str,
+    version: u32,
+) -> bool {
+    ledger
+        .snapshot(stable_name, version)
+        .is_some_and(|entry| !entry.reset_draft)
+}
+
+/// Whether the version that a link names is frozen in some ledger of the graph.
+#[derive(Clone, PartialEq, Eq)]
+enum Status {
+    Frozen,
+    /// Not frozen; the other package that defines the history, if any.
+    Unfrozen(Option<String>),
+    /// No readable ledger defines the history, so its state is unknown.
+    Unknown,
+}
+
+/// The lines of the freeze-order rule for one command: refusals, then notes.
+pub(crate) struct FreezeOrder {
+    pub(crate) refusals: Vec<String>,
+    pub(crate) notes: Vec<String>,
+}
+
+/// A frozen entry must not newly record a nested version that is not frozen:
+/// a draft can change meaning without changing structure. The version may be
+/// frozen in this ledger or in another ledger of the graph. Links that the
+/// ledgers held before the command stay allowed.
+pub(crate) fn freeze_order<M: Clone + Eq + Serialize + DeserializeOwned>(
     before: &HistoryLedger<M>,
     candidate: &HistoryLedger<M>,
     observed: &HistoryLedger<M>,
+    others: &OtherLedgers<M>,
     reset: bool,
-) -> Result<Vec<String>> {
-    let existing = unfrozen_links(before, observed)?;
-    Ok(unfrozen_links(candidate, observed)?
-        .difference(&existing)
-        .map(|(entry, path, nested)| {
-            if reset {
-                format!("{entry} {path} records {nested}; reset {entry} first")
-            } else {
-                format!("{entry} {path} holds {nested}, which is not frozen; freeze {nested} first")
+) -> FreezeOrder {
+    let status = |ledger: &HistoryLedger<M>, link: &Link| {
+        let (nested, version) = (link.nested.as_str(), link.version);
+        if frozen_in(ledger, nested, version)
+            || others
+                .defining(nested)
+                .any(|other| frozen_in(&other.ledger, nested, version))
+        {
+            Status::Frozen
+        } else if observed.entries().contains_key(nested) || ledger.entries().contains_key(nested) {
+            Status::Unfrozen(None)
+        } else {
+            match others.defining(nested).next() {
+                Some(other) => Status::Unfrozen(Some(other.package.clone())),
+                None => Status::Unknown,
             }
+        }
+    };
+    let existing = links(before)
+        .into_iter()
+        .map(|link| {
+            let status = status(before, &link);
+            (link, status)
         })
-        .collect())
+        .collect::<Vec<_>>();
+    let mut order = FreezeOrder {
+        refusals: Vec::new(),
+        notes: Vec::new(),
+    };
+    for link in links(candidate) {
+        let status = status(candidate, &link);
+        if status == Status::Frozen || existing.contains(&(link.clone(), status.clone())) {
+            continue;
+        }
+        let (entry, path, named) = (&link.entry, &link.path, link.named());
+        match status {
+            Status::Frozen => {}
+            Status::Unfrozen(None) if reset => order
+                .refusals
+                .push(format!("{entry} {path} records {named}; reset {entry} first")),
+            Status::Unfrozen(None) => order.refusals.push(format!(
+                "{entry} {path} holds {named}, which is not frozen; freeze {named} first"
+            )),
+            Status::Unfrozen(Some(package)) => order.refusals.push(format!(
+                "{entry} {path} holds {named}, which is not frozen in package {package}; freeze {named} there first"
+            )),
+            Status::Unknown => order.notes.push(format!(
+                "note: {entry} {path} holds {named}; no readable ledger defines {}, so this command cannot check that {named} is frozen",
+                link.nested
+            )),
+        }
+    }
+    // A frozen entry of another package must not lose the version it records.
+    for other in &others.ledgers {
+        for link in links(&other.ledger) {
+            if observed.entries().contains_key(&link.nested)
+                && frozen_in(before, &link.nested, link.version)
+                && !frozen_in(candidate, &link.nested, link.version)
+            {
+                let (package, entry) = (&other.package, &link.entry);
+                order.refusals.push(format!(
+                    "package {package}: {entry} {} records {}; reset {entry} in {package} first",
+                    link.path,
+                    link.named()
+                ));
+            }
+        }
+    }
+    order
 }

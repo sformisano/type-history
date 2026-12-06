@@ -115,19 +115,7 @@ fn record_nested_brings_an_old_ledger_forward_once() {
         fixture.cli(&arguments)
     };
     let refused = |output: &Output, command: &str, line: &str| {
-        assert_eq!(output.status.code(), Some(2), "{}", text(output));
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let lines = stderr
-            .lines()
-            .filter(|line| line.starts_with(PACKAGE) || line.starts_with("cargo-type-history:"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            lines,
-            [
-                format!("{PACKAGE}: {line}"),
-                format!("cargo-type-history: {command} wrote nothing; a frozen entry must not record a nested version that is not frozen; follow the lines above, then run it again"),
-            ]
-        );
+        order_refused(output, PACKAGE, command, line);
     };
     let holds = r#"shop.order V2 $["total"] holds shop.money V2, which is not frozen; freeze shop.money V2 first"#;
     refused(&select(&["freeze"], "shop.order"), "freeze", holds);
@@ -149,6 +137,40 @@ fn record_nested_brings_an_old_ledger_forward_once() {
     success(&select(&["reset", "--undo"], "shop.money"));
     success(&select(&["reset", "--undo"], "shop.order"));
     assert_eq!(fixture.read(LEDGER), frozen);
+
+    // A reservation saved before nested versions were recorded cannot be undone;
+    // the refusal names the freeze that closes it.
+    success(&select(&["reset"], "shop.order"));
+    let mut reserved = fixture.ledger();
+    assert_eq!(strip_recorded_versions(&mut reserved["shop.order"]["2"]), 1);
+    fixture.set_ledger(&reserved);
+    let reserved = fixture.read(LEDGER);
+    failure(
+        &select(&["reset", "--undo"], "shop.order"),
+        &format!("cargo-type-history: frozen history shape changed: shop.order V2; the reset reservation records no version for the nested history at this field, so undo cannot restore it; close the reservation with `cargo type-history freeze --package {PACKAGE} --type shop.order --version 2`"),
+    );
+    assert_eq!(fixture.read(LEDGER), reserved);
+    success(&select(&["freeze"], "shop.order"));
+    assert_eq!(fixture.read(LEDGER), frozen);
+}
+
+/// A `freeze` or `reset` of `package` that wrote nothing because of one freeze-order line.
+fn order_refused(output: &Output, package: &str, command: &str, line: &str) {
+    assert_eq!(output.status.code(), Some(2), "{}", text(output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines = stderr
+        .lines()
+        .filter(|line| {
+            line.starts_with(&format!("{package}: ")) || line.starts_with("cargo-type-history:")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines,
+        [
+            format!("{package}: {line}"),
+            format!("cargo-type-history: {command} wrote nothing; a frozen entry must not record a nested version that is not frozen; follow the lines above, then run it again"),
+        ]
+    );
 }
 
 /// The next `shop.order` version holds `shop.money` V2 and converts stored V1 orders.
@@ -234,7 +256,7 @@ const DEPTH_FIELDS: [(&str, &str); 9] = [
     ("wrapped", r#"$["wrapped"]"#),
 ];
 
-const CHANGED_HINT: &str = "Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version.";
+const CHANGED_HINT: &str = "Make the field hold the nested version recorded in the frozen entry, by its numbered name and not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version.";
 
 fn depth(money: &str, nested: &str) -> String {
     format!("{SCHEMA_IMPORTS}{money}{}", DEPTH.replace("NESTED", nested))
@@ -325,7 +347,22 @@ fn nested_history_drift_at_every_depth_needs_the_numbered_version() {
         all_v1
     );
     assert!(recorded_versions(&fixture.ledger(), "shop.money", "1").is_empty());
-    assert_eq!(strip_recorded_versions(&mut fixture.ledger()), 9);
+
+    // The same ledger written before nested versions were recorded comes forward to this file.
+    let mut old = fixture.ledger();
+    assert_eq!(strip_recorded_versions(&mut old), 9);
+    fixture.set_ledger(&old);
+    let recorded = fixture.cli(&["record-nested", "--package", PACKAGE]);
+    success(&recorded);
+    let mut expected = DEPTH_FIELDS
+        .iter()
+        .map(|(_, path)| format!("{PACKAGE}: recorded shop.money V1 in shop.order V1 {path}"))
+        .collect::<Vec<_>>();
+    expected.push(format!(
+        "{PACKAGE}: nested versions committed and read back"
+    ));
+    assert_eq!(stdout_lines(&recorded), expected, "{}", text(&recorded));
+    assert_eq!(fixture.read(LEDGER), frozen);
 
     // The alias now selects a V2 with the same structure.
     fixture.write("src/lib.rs", &depth(MONEY_V2, "Money"));
@@ -465,7 +502,7 @@ fn record_nested_decides_old_ledgers_all_or_nothing() {
     for (choices, expected) in [
         (
             vec![],
-            format!("{PACKAGE}: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names shop.money V1), then add --choose '{choose_v1}' or --choose '{choose_v2}'"),
+            format!("{PACKAGE}: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; the source names shop.money V1 here; if that version wrote them, add --choose '{choose_v1}'; if another one did, name it at this field in the source first, then run record-nested again with its --choose"),
         ),
         (
             vec![choose_v2.as_str()],
@@ -737,6 +774,18 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
     );
     assert_eq!(fixture.read(ledger), fresh);
 
+    // Crate b cannot freeze an order version that holds crate a's draft V2.
+    fixture.write("orders/src/lib.rs", ORDERS_V2);
+    let draft = r#"shop.order V2 $["total"] holds shop.money V2, which is not frozen in package money; freeze shop.money V2 there first"#;
+    order_refused(
+        &fixture.cli(&["freeze", "--package", "orders"]),
+        "orders",
+        "freeze",
+        draft,
+    );
+    assert_eq!(fixture.read(ledger), fresh);
+    fixture.write("orders/src/lib.rs", &orders("money::Money"));
+
     // Crate a freezes its V2. An old ledger in crate b is decided by crate a's
     // ledger, which now holds two versions with the frozen structure.
     success(&fixture.cli(&["freeze", "--package", "money"]));
@@ -745,10 +794,9 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
     fixture.write(ledger, &serde_json::to_string_pretty(&old).unwrap());
     let old = fixture.read(ledger);
     let choose_v1 = format!("{TOTAL}=shop.money V1");
-    let choose_v2 = format!("{TOTAL}=shop.money V2");
     let ambiguous = |named: u32| {
         vec![format!(
-            "orders: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names shop.money V{named}), then add --choose '{choose_v1}' or --choose '{choose_v2}'"
+            "orders: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; the source names shop.money V{named} here; if that version wrote them, add --choose '{TOTAL}=shop.money V{named}'; if another one did, name it at this field in the source first, then run record-nested again with its --choose"
         )]
     };
     assert_eq!(
@@ -785,4 +833,83 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
     ]));
     success(&fixture.cargo(&["build", "--locked", "--offline"]));
     success(&fixture.cli(&["check"]));
+
+    // With crate a's V2 frozen, crate b freezes its V2, and crate a cannot
+    // reset the money version that crate b's frozen entry records.
+    success(&fixture.cli(&["freeze", "--package", "orders"]));
+    assert_eq!(
+        recorded_versions(
+            &serde_json::from_str(&fixture.read(ledger)).unwrap(),
+            "shop.order",
+            "2"
+        ),
+        ["total: shop.money V2"]
+    );
+    let money = fixture.read("money/type-history/schemas.json");
+    order_refused(
+        &fixture.cli(&[
+            "reset",
+            "--package",
+            "money",
+            "--type",
+            "shop.money",
+            "--version",
+            "2",
+        ]),
+        "money",
+        "reset",
+        r#"package orders: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 in orders first"#,
+    );
+    assert_eq!(fixture.read("money/type-history/schemas.json"), money);
+}
+
+/// The source that release 0.3.4 of cargo-type-history froze into the ledger below.
+const RELEASED_SOURCE: &str = include_str!("fixtures/nested-0.3.4.rs");
+/// A ledger written by release 0.3.4, which recorded no nested versions.
+const RELEASED_LEDGER: &str = include_str!("fixtures/nested-ledger-0.3.4.json");
+
+#[test]
+fn a_ledger_written_by_release_0_3_4_is_recorded_once() {
+    let fixture = Fixture::empty();
+    success(&fixture.cli(&["init", "--package", PACKAGE]));
+    fixture.write("src/lib.rs", RELEASED_SOURCE);
+    success(&fixture.cli(&["freeze", "--package", PACKAGE]));
+    let fresh = fixture.read(LEDGER);
+    fixture.write(LEDGER, RELEASED_LEDGER);
+
+    let build = fixture.cargo(&["build", "--locked", "--offline"]);
+    for field in ["boxed", "lines", "maybe"] {
+        failure(
+            &build,
+            &format!("shop.order V1 field `{field}` changed its frozen wire shape; restore its type/history boundaries and add the next version. {UNRECORDED_SENTENCE}Run the frontend history check for details"),
+        );
+    }
+    let recorded = record_nested(&fixture, PACKAGE, &[]);
+    success(&recorded);
+    assert_eq!(
+        stdout_lines(&recorded),
+        [
+            format!(
+                r#"{PACKAGE}: recorded shop.money V1 in shop.order V1 $["boxed"].option_value"#
+            ),
+            format!(
+                r#"{PACKAGE}: recorded shop.money V1 in shop.order V1 $["lines"].sequence_item["price"]"#
+            ),
+            format!(
+                r#"{PACKAGE}: recorded shop.money V1 in shop.order V1 $["maybe"].option_value"#
+            ),
+            format!("{PACKAGE}: nested versions committed and read back"),
+        ],
+        "{}",
+        text(&recorded)
+    );
+    assert_eq!(fixture.read(LEDGER), fresh);
+    success(&fixture.cargo(&["build", "--locked", "--offline"]));
+    assert_eq!(
+        stdout_lines(&record_nested(&fixture, PACKAGE, &[])),
+        [format!(
+            "{PACKAGE}: no field needs a recorded nested version; no-op"
+        )]
+    );
+    assert_eq!(fixture.read(LEDGER), fresh);
 }

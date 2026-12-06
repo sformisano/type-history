@@ -5,62 +5,10 @@ use quote::{quote, quote_spanned};
 use type_history_core::resolved::{SchemaShape, SchemaVariantShape};
 
 use super::{Context, GenerationOptions};
+use crate::diagnostics::nested_versions;
 
 mod contracts;
 use contracts::{presence_tokens, shape_tokens};
-
-/// Every nested history version recorded inside a frozen field shape, in path order.
-fn nested_versions<'a>(shape: &'a SchemaShape, found: &mut Vec<(&'a str, u32)>) {
-    match shape {
-        SchemaShape::Version {
-            stable_name,
-            version,
-            value,
-        } => {
-            if !found.contains(&(stable_name.as_str(), *version)) {
-                found.push((stable_name, *version));
-            }
-            nested_versions(value, found);
-        }
-        SchemaShape::Option { value }
-        | SchemaShape::Sequence { value }
-        | SchemaShape::Array { value, .. }
-        | SchemaShape::Map { value }
-        | SchemaShape::Set { value, .. } => nested_versions(value, found),
-        SchemaShape::Tuple { items } => items.iter().for_each(|item| nested_versions(item, found)),
-        SchemaShape::Record { fields } => fields
-            .iter()
-            .for_each(|field| nested_versions(&field.schema, found)),
-        SchemaShape::Enum { variants } => {
-            for variant in variants {
-                match &variant.shape {
-                    SchemaVariantShape::Unit => {}
-                    SchemaVariantShape::Newtype { schema } => nested_versions(schema, found),
-                    SchemaVariantShape::Tuple { items } => {
-                        items.iter().for_each(|item| nested_versions(item, found))
-                    }
-                    SchemaVariantShape::Record { fields } => fields
-                        .iter()
-                        .for_each(|field| nested_versions(&field.schema, found)),
-                }
-            }
-        }
-        SchemaShape::Bool
-        | SchemaShape::I8
-        | SchemaShape::I16
-        | SchemaShape::I32
-        | SchemaShape::I64
-        | SchemaShape::I128
-        | SchemaShape::U8
-        | SchemaShape::U16
-        | SchemaShape::U32
-        | SchemaShape::U64
-        | SchemaShape::U128
-        | SchemaShape::String
-        | SchemaShape::Bytes
-        | SchemaShape::Profile { .. } => {}
-    }
-}
 
 /// Whether a frozen field shape holds a record without a recorded version,
 /// which may be a history version that the frozen entry does not record.
@@ -110,14 +58,15 @@ fn field_message(stable_name: &str, version: u32, field: &str, schema: &SchemaSh
     let mut message = format!(
         "{stable_name} V{version} field `{field}` changed its frozen wire shape; restore its type/history boundaries and add the next version. "
     );
-    let mut recorded = Vec::new();
-    nested_versions(schema, &mut recorded);
+    let mut recorded = Vec::<String>::new();
+    for found in nested_versions(schema) {
+        let named = format!("{} V{}", found.stable_name, found.version);
+        if !recorded.contains(&named) {
+            recorded.push(named);
+        }
+    }
     if !recorded.is_empty() {
-        let recorded = recorded
-            .iter()
-            .map(|(name, number)| format!("{name} V{number}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let recorded = recorded.join(", ");
         message.push_str(&format!(
             "This field records {recorded}; if it names the current alias, name that numbered version. "
         ));

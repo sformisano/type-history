@@ -1,5 +1,6 @@
 //! Candidate invariants tested without replacing public CLI proofs.
-use super::candidate::{import_candidate, import_matches_source, reset_candidate};
+use super::candidate::{freeze_order, import_candidate, import_matches_source, reset_candidate};
+use super::record::OtherLedgers;
 use crate::contract::STANDALONE;
 use crate::options::{self as args, LifecycleOptions as Options};
 use crate::Result;
@@ -31,7 +32,7 @@ fn freeze_candidate(
     super::candidate::freeze_candidate(saved, observed, options, &STANDALONE, "shop")
 }
 fn compare_frozen(saved: &TestBaseline, observed: &TestBaseline) -> Result<()> {
-    super::candidate::compare_frozen(saved, observed, &STANDALONE, "shop")
+    super::candidate::compare_frozen(saved, observed, &STANDALONE, "shop", None)
 }
 
 const ID: &str = "test.account.opened";
@@ -317,7 +318,15 @@ fn links(
     observed: &TestBaseline,
     reset: bool,
 ) -> Vec<String> {
-    super::candidate::new_unfrozen_links(before, candidate, observed, reset).unwrap()
+    let order = freeze_order(
+        before,
+        candidate,
+        observed,
+        &OtherLedgers::for_tests(&[]),
+        reset,
+    );
+    assert!(order.notes.is_empty(), "{:?}", order.notes);
+    order.refusals
 }
 
 #[test]
@@ -423,4 +432,174 @@ fn an_existing_unfrozen_link_and_another_package_are_tolerated() {
     let candidate = freeze_candidate(&before, &observed, &options(&tax)).unwrap();
     assert!(candidate.snapshot("shop.tax", 1).is_some());
     assert!(links(&before, &candidate, &observed, false).is_empty());
+}
+
+#[test]
+fn freeze_refuses_a_draft_version_of_another_package_and_notes_an_unknown_one() {
+    let observed = entries(&[("shop.order", 1, holding("bank.money", 2), false)]);
+    let empty = entries(&[]);
+    let candidate =
+        freeze_candidate(&empty, &observed, &options(&["freeze", "-p", "shop"])).unwrap();
+    let check = |bank: &TestBaseline| {
+        let others = OtherLedgers::for_tests(&[("bank", bank)]);
+        let order = freeze_order(&empty, &candidate, &observed, &others, false);
+        (order.refusals, order.notes)
+    };
+    let draft = r#"shop.order V1 $["total"] holds bank.money V2, which is not frozen in package bank; freeze bank.money V2 there first"#;
+    let bank_v1 = entries(&[("bank.money", 1, amount(), false)]);
+    assert_eq!(check(&bank_v1), (vec![draft.to_owned()], vec![]));
+    let reserved = entries(&[
+        ("bank.money", 1, amount(), false),
+        ("bank.money", 2, amount(), true),
+    ]);
+    assert_eq!(check(&reserved), (vec![draft.to_owned()], vec![]));
+    let frozen = entries(&[
+        ("bank.money", 1, amount(), false),
+        ("bank.money", 2, amount(), false),
+    ]);
+    assert_eq!(check(&frozen), (vec![], vec![]));
+    // No readable ledger defines the history: allowed, with one note.
+    let order = freeze_order(
+        &empty,
+        &candidate,
+        &observed,
+        &OtherLedgers::for_tests(&[]),
+        false,
+    );
+    assert!(order.refusals.is_empty());
+    assert_eq!(
+        order.notes,
+        [
+            r#"note: shop.order V1 $["total"] holds bank.money V2; no readable ledger defines bank.money, so this command cannot check that bank.money V2 is frozen"#
+        ]
+    );
+    // A link that the ledger already holds gets neither line.
+    let order = freeze_order(
+        &candidate,
+        &candidate,
+        &observed,
+        &OtherLedgers::for_tests(&[("bank", &bank_v1)]),
+        false,
+    );
+    assert!(order.refusals.is_empty() && order.notes.is_empty());
+}
+
+#[test]
+fn reset_refuses_a_version_that_another_package_records() {
+    let frozen = entries(&[
+        ("bank.money", 1, amount(), false),
+        ("bank.money", 2, amount(), false),
+    ]);
+    let money = [
+        "reset",
+        "-p",
+        "bank",
+        "--type",
+        "bank.money",
+        "--version",
+        "2",
+    ];
+    let reset = reset_candidate(&frozen, &options(&money)).unwrap();
+    let refusals = |shop: &TestBaseline, before: &TestBaseline| {
+        let others = OtherLedgers::for_tests(&[("shop", shop)]);
+        freeze_order(before, &reset, &frozen, &others, true).refusals
+    };
+    let shop = entries(&[("shop.order", 1, holding("bank.money", 2), false)]);
+    assert_eq!(
+        refusals(&shop, &frozen),
+        [
+            r#"package shop: shop.order V1 $["total"] records bank.money V2; reset shop.order V1 in shop first"#
+        ]
+    );
+    // A reserved holder, or a version that was not frozen before, is no new link.
+    let reserved = entries(&[("shop.order", 1, holding("bank.money", 2), true)]);
+    assert!(refusals(&reserved, &frozen).is_empty());
+    assert!(refusals(&shop, &reset).is_empty());
+}
+
+#[test]
+fn undo_of_a_reservation_without_recorded_versions_names_the_exact_freeze() {
+    let saved = order(SchemaShape::Record { fields: Vec::new() });
+    let observed = order(recorded_money());
+    let undone = ("shop.order".to_owned(), 1);
+    assert_eq!(
+        super::candidate::compare_frozen(&saved, &observed, &STANDALONE, "shop", Some(&undone))
+            .unwrap_err()
+            .to_string(),
+        "frozen history shape changed: shop.order V1; the reset reservation records no version for the nested history at this field, so undo cannot restore it; close the reservation with `cargo type-history freeze --package shop --type shop.order --version 1`"
+    );
+}
+
+#[test]
+fn other_ledgers_are_read_from_the_capture_in_place_or_reported_unreadable() {
+    use crate::workspace::Package;
+    use std::path::{Path, PathBuf};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mirror = root.join("mirror");
+    let package = |name: &str, source: Option<&str>| {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        Package {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            manifest_path: root.join(name).join("Cargo.toml"),
+            source: source.map(str::to_owned),
+            targets: Vec::new(),
+            dependencies: Vec::new(),
+        }
+    };
+    let ledger_file = |base: &Path, name: &str| base.join(name).join(STANDALONE.ledger_path);
+    let mapped =
+        |path: &Path| -> Result<PathBuf> { Ok(mirror.join(path.strip_prefix("/").unwrap())) };
+    let write = |path: PathBuf, bytes: &[u8]| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    let bank = entries(&[("bank.money", 1, amount(), false)]);
+    let encoded = crate::transaction::encoded(&bank).unwrap();
+    // A local package is read from the capture; its working copy may differ.
+    let local = package("bank", None);
+    write(mapped(&ledger_file(&root, "bank")).unwrap(), &encoded);
+    write(ledger_file(&root, "bank"), b"not json");
+    // A registry package is read in place.
+    let registry = package("vault", Some("registry+https://example.invalid/index"));
+    write(ledger_file(&root, "vault"), &encoded);
+    // A local ledger that cannot be parsed is reported with its path.
+    let broken = package("broken", None);
+    write(ledger_file(&root, "broken"), b"not json");
+    let none = package("plain", None);
+    let others: OtherLedgers<TestMetadata> = super::read_other_ledgers(
+        [&local, &registry, &broken, &none],
+        mapped,
+        ledger_file(&root, "shop"),
+        &STANDALONE,
+    )
+    .unwrap();
+    let read = others
+        .ledgers
+        .iter()
+        .map(|other| {
+            (
+                other.package.as_str(),
+                other.path.clone(),
+                other.ledger.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            ("bank", ledger_file(&root, "bank"), bank.clone()),
+            ("vault", ledger_file(&root, "vault"), bank),
+        ]
+    );
+    assert_eq!(others.unreadable.len(), 1);
+    assert!(
+        others.unreadable[0].starts_with(&format!(
+            "{} cannot be read: ",
+            ledger_file(&root, "broken").display()
+        )),
+        "{:?}",
+        others.unreadable
+    );
 }

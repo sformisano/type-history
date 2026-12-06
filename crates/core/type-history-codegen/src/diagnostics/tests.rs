@@ -5,7 +5,8 @@ use type_history_core::resolved::{
 };
 
 use super::{
-    compare_shapes, readable_path, record_version_at, shape_at, DifferenceCode, PathSegment,
+    compare_shapes, nested_versions, readable_path, record_version_at, shape_at, DifferenceCode,
+    PathSegment,
 };
 
 fn field(name: &str, schema: SchemaShape) -> SchemaField {
@@ -555,7 +556,9 @@ fn nested_version_codes_carry_their_own_hints() {
     let general = DifferenceCode::ShapeKindChanged.hint();
     let changed = DifferenceCode::NestedVersionChanged.hint();
     let unrecorded = DifferenceCode::NestedVersionUnrecorded.hint();
-    assert!(changed.starts_with("Name the numbered version recorded in the frozen entry"));
+    assert!(
+        changed.starts_with("Make the field hold the nested version recorded in the frozen entry")
+    );
     assert!(unrecorded.contains("record-nested"));
     assert_ne!(changed, general);
     let plain = order(money(SchemaShape::U64));
@@ -695,4 +698,65 @@ fn every_nested_version_finding_path_resolves_in_both_shapes() {
         }
     }
     assert!(checked > 100, "{checked}");
+}
+
+#[test]
+fn nested_versions_are_found_at_the_paths_that_check_prints() {
+    let money = |number| {
+        version(
+            "shop.money",
+            number,
+            record(vec![field("cents", SchemaShape::U64)]),
+        )
+    };
+    let found = |shape: &SchemaShape| {
+        nested_versions(shape)
+            .into_iter()
+            .map(|found| {
+                format!(
+                    "{} {} V{}",
+                    readable_path(&found.path),
+                    found.stable_name,
+                    found.version
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let pinned = placements(money(1)).iter().map(found).collect::<Vec<_>>();
+    let expected: [&[&str]; 11] = [
+        &["$ shop.money V1"],
+        &["$.option_value shop.money V1"],
+        &["$.sequence_item shop.money V1"],
+        &["$.array_item shop.money V1"],
+        &["$.map_value shop.money V1"],
+        &["$.set_item shop.money V1"],
+        &["$[1] shop.money V1"],
+        &[r#"$["inner"] shop.money V1"#],
+        &[r#"$.variant["Paid"].variant_value shop.money V1"#],
+        &[r#"$.variant["Pair"][1] shop.money V1"#],
+        &[r#"$.variant["Named"]["inner"] shop.money V1"#],
+    ];
+    assert_eq!(pinned, expected);
+    // The same paths as the comparison reports for another version there.
+    for (one, two) in placements(money(1)).iter().zip(placements(money(2))) {
+        let changed = compare_shapes(one, &two)
+            .into_iter()
+            .map(|difference| difference.path)
+            .collect::<Vec<_>>();
+        let paths = nested_versions(one)
+            .into_iter()
+            .map(|found| found.path)
+            .collect::<Vec<_>>();
+        assert_eq!(paths, changed);
+    }
+    // A version inside a version, in path order.
+    let tax = version("shop.tax", 2, record(vec![field("rate", SchemaShape::U32)]));
+    let outer = version("shop.money", 1, record(vec![field("tax", tax)]));
+    assert_eq!(
+        found(&record(vec![field("total", outer)])),
+        [
+            r#"$["total"] shop.money V1"#,
+            r#"$["total"]["tax"] shop.tax V2"#,
+        ]
+    );
 }

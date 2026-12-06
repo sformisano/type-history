@@ -217,7 +217,7 @@ shop.order V1 field `total` changed its frozen wire shape; restore its type/hist
 `cargo type-history check` reports the same field:
 
 ```text
-shop: nested_version_changed shop.order V1 $["total"]: expected "shop.money V1", actual "shop.money V2"; Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version.
+shop: nested_version_changed shop.order V1 $["total"]: expected "shop.money V1", actual "shop.money V2"; Make the field hold the nested version recorded in the frozen entry, by its numbered name and not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version.
 ```
 
 Without this check, a stored V1 order would load its total as `MoneyV2`. Its
@@ -325,7 +325,29 @@ both. Review ledger changes in version control, and compare released entries wit
 **Stable names must be unique.** A recorded version is identified by its stable
 name and version number only. Two histories must not share a stable name, even
 in different crates. `record-nested` refuses a field whose nested stable name
-more than one ledger defines.
+more than one ledger defines. The refusal names each of these ledgers with its
+package and path, because the tool cannot tell which one the field holds.
+
+### Limits of recorded nested versions
+
+Builds and `check` compare each recorded nested version with the version that
+the source names at the field. They do not catch these cases:
+
+- **A hand edit of the ledger.** Builds and `check` trust the ledger, as described
+  above.
+- **A hand-written `ResolvedSchema` or `WireNode` implementation.** The generated
+  implementations carry the nested identity. A hand-written one that omits it
+  records no version.
+- **`reset` followed by `freeze`.** The new frozen entry records the versions that
+  the source names at that time.
+- **A change of meaning without a change of structure or version.** An edited
+  conversion callback, or an edited draft, changes what stored records mean
+  without a finding.
+- **A nested history whose ledger the tool cannot read.** `freeze` and `reset`
+  print a note line for such a field and cannot check that the version is frozen.
+- **`record-nested` and another package's draft.** For a history of another
+  package, a version that is not frozen there is a candidate only when the source
+  names it at the field.
 
 ## Enum fields
 

@@ -85,13 +85,7 @@ fn run_with(
     others: &[(&str, &Ledger)],
     arguments: &[&str],
 ) -> Recording<bool> {
-    let others = OtherLedgers {
-        ledgers: others
-            .iter()
-            .map(|(name, ledger)| ((*name).to_owned(), (*ledger).clone()))
-            .collect(),
-        unreadable: Vec::new(),
-    };
+    let others = OtherLedgers::for_tests(others);
     record_candidate(
         saved,
         observed,
@@ -190,7 +184,7 @@ fn several_matches_need_a_choice_that_the_source_names() {
     assert_eq!(
         refused(run(&saved, &observed, &[])),
         [format!(
-            r#"shop: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names shop.money V2), then add --choose '{TOTAL}=shop.money V1' or --choose '{TOTAL}=shop.money V2'"#
+            r#"shop: refused {TOTAL}: shop.money V1 and shop.money V2 have this field's frozen structure, and only you know which one wrote the stored records; the source names shop.money V2 here; if that version wrote them, add --choose '{TOTAL}=shop.money V2'; if another one did, name it at this field in the source first, then run record-nested again with its --choose"#
         )]
     );
     let (candidate, lines) = recorded(run(&saved, &observed, &[&format!("{TOTAL}=shop.money V2")]));
@@ -249,7 +243,7 @@ fn several_matching_versions_of_another_package_need_a_choice_that_the_source_na
     assert_eq!(
         refused(run(&[])),
         [format!(
-            "shop: refused {TOTAL}: bank.money V1 and bank.money V2 have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names bank.money V2), then add --choose '{TOTAL}=bank.money V1' or --choose '{TOTAL}=bank.money V2'"
+            "shop: refused {TOTAL}: bank.money V1 and bank.money V2 have this field's frozen structure, and only you know which one wrote the stored records; the source names bank.money V2 here; if that version wrote them, add --choose '{TOTAL}=bank.money V2'; if another one did, name it at this field in the source first, then run record-nested again with its --choose"
         )]
     );
     assert_eq!(
@@ -274,7 +268,7 @@ fn a_stable_name_that_two_ledgers_define_is_refused() {
     let saved = ledger(&[("shop.order", 1, order(money()))]);
     let observed = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
     let bank = ledger(&[("bank.money", 1, money())]);
-    let unique = "and stable names must be unique; if the stored records were written with bank.money V1, which the source names here, add";
+    let unique = "record-nested cannot tell which one the field holds; if the stored records were written with bank.money V1, which the source names here, add";
     assert_eq!(
         refused(run_with(
             &saved,
@@ -283,7 +277,7 @@ fn a_stable_name_that_two_ledgers_define_is_refused() {
             &[]
         )),
         [format!(
-            "shop: refused {TOTAL}: the ledgers of bank and vault all define bank.money, {unique} --choose '{TOTAL}=bank.money V1'"
+            "shop: refused {TOTAL}: more than one ledger defines bank.money: bank (/bank/type-history/schemas.json) and vault (/vault/type-history/schemas.json); {unique} --choose '{TOTAL}=bank.money V1'"
         )]
     );
     // This package and another.
@@ -298,7 +292,21 @@ fn a_stable_name_that_two_ledgers_define_is_refused() {
     assert_eq!(
         refused(run_with(&saved, &observed, &[("bank", &bank)], &[])),
         [format!(
-            "shop: refused {TOTAL}: the ledgers of shop and bank all define bank.money, {unique} --choose '{TOTAL}=bank.money V1'"
+            "shop: refused {TOTAL}: more than one ledger defines bank.money: shop (/shop/type-history/schemas.json) and bank (/bank/type-history/schemas.json); {unique} --choose '{TOTAL}=bank.money V1'"
+        )]
+    );
+    // Two versions of one package.
+    let mut others = OtherLedgers::for_tests(&[("bank", &bank), ("bank", &bank)]);
+    for (other, release) in others.ledgers.iter_mut().zip(["1.0.0", "2.0.0"]) {
+        other.path = format!("/registry/bank-{release}/type-history/schemas.json").into();
+    }
+    let saved = ledger(&[("shop.order", 1, order(money()))]);
+    let observed = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
+    let refusal = record_candidate(&saved, &observed, &others, &[], &STANDALONE, "shop").unwrap();
+    assert_eq!(
+        refused(refusal),
+        [format!(
+            "shop: refused {TOTAL}: more than one ledger defines bank.money: bank (/registry/bank-1.0.0/type-history/schemas.json) and bank (/registry/bank-2.0.0/type-history/schemas.json); {unique} --choose '{TOTAL}=bank.money V1'"
         )]
     );
 }
@@ -325,10 +333,10 @@ fn without_a_ledger_only_a_first_version_gets_a_ready_choice() {
     assert!(!refusal[0].contains("=bank.money V2'"));
     // A ledger that cannot be read is named.
     let others = OtherLedgers {
-        ledgers: Vec::new(),
         unreadable: vec![
             "/bank/type-history/schemas.json cannot be read: expected value".to_owned(),
         ],
+        ..OtherLedgers::for_tests(&[])
     };
     let refusal = record_candidate(&saved, &later, &others, &[], &STANDALONE, "shop").unwrap();
     assert!(refused(refusal)[0].contains(&format!(

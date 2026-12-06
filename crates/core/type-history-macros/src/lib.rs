@@ -264,7 +264,7 @@ fn expand(arguments: Arguments, item: ItemStruct) -> Result<Tokens> {
         #[cfg(all(test, type_history_schema_export))]
         #[test]
         fn #export() {
-            ::std::println!("TYPE_HISTORY_SCHEMA_EXPORT_V2\t{}", #facade::__private::serde_json::json!({"stable_name": #stable_name, "versions": [#(#schemas),*]}));
+            ::std::println!("TYPE_HISTORY_SCHEMA_EXPORT_V3\t{}", #facade::__private::serde_json::json!({"stable_name": #stable_name, "versions": [#(#schemas),*]}));
         }
     })
 }

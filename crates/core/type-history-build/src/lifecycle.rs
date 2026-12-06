@@ -11,14 +11,14 @@ use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use type_history_codegen::ledger::{HistoryLedger, SchemaIdentity};
 
 mod candidate;
 mod check;
 mod record;
 use candidate::{
-    compare_frozen, freeze_candidate, import_candidate, import_matches_source, new_unfrozen_links,
+    compare_frozen, freeze_candidate, freeze_order, import_candidate, import_matches_source,
     reset_candidate,
 };
 pub use check::{execute_check, run_with_check};
@@ -117,10 +117,20 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     )?
     .ledger;
     let mut recorded = Vec::new();
+    // Nested histories of other packages are frozen in their own ledgers.
+    let others = match options.action {
+        Action::Freeze | Action::Reset | Action::RecordNested => {
+            other_ledgers(metadata, package, &snapshot, contract)?
+        }
+        _ => record::OtherLedgers {
+            local: PathBuf::new(),
+            ledgers: Vec::new(),
+            unreadable: Vec::new(),
+        },
+    };
     let candidate = match options.action {
         Action::Freeze => freeze_candidate(&before, &observed, options, contract, &package.name)?,
         Action::RecordNested => {
-            let others = other_ledgers(metadata, package, &snapshot, contract)?;
             match record::record_candidate(
                 &before,
                 &observed,
@@ -145,7 +155,8 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
             }
         }
         Action::Reset => {
-            compare_frozen(&preliminary, &observed, contract, &package.name)?;
+            let undone = options.selected.as_ref().filter(|_| options.undo);
+            compare_frozen(&preliminary, &observed, contract, &package.name, undone)?;
             preliminary
         }
         Action::Import => {
@@ -157,11 +168,11 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     };
     if matches!(options.action, Action::Freeze | Action::Reset) {
         let reset = options.action == Action::Reset && !options.undo;
-        let links = new_unfrozen_links(&before, &candidate, &observed, reset)?;
-        if !links.is_empty() {
-            for line in &links {
-                eprintln!("{}: {line}", package.name);
-            }
+        let order = freeze_order(&before, &candidate, &observed, &others, reset);
+        for line in order.notes.iter().chain(&order.refusals) {
+            eprintln!("{}: {line}", package.name);
+        }
+        if !order.refusals.is_empty() {
             let command = if options.action == Action::Reset {
                 "reset"
             } else {
@@ -216,18 +227,33 @@ fn other_ledgers<M: Clone + Eq + Serialize + DeserializeOwned>(
     snapshot: &Snapshot,
     contract: &ToolContract,
 ) -> Result<record::OtherLedgers<M>> {
+    read_other_ledgers(
+        metadata
+            .packages
+            .iter()
+            .filter(|other| other.id != package.id),
+        |path| snapshot.mapped(path),
+        package.root().join(contract.ledger_path),
+        contract,
+    )
+}
+
+/// Read each package's ledger; `mapped` gives a local package's captured copy.
+fn read_other_ledgers<'a, M: Clone + Eq + Serialize + DeserializeOwned>(
+    packages: impl IntoIterator<Item = &'a Package>,
+    mapped: impl Fn(&Path) -> Result<PathBuf>,
+    local: PathBuf,
+    contract: &ToolContract,
+) -> Result<record::OtherLedgers<M>> {
     let mut others = record::OtherLedgers {
+        local,
         ledgers: Vec::new(),
         unreadable: Vec::new(),
     };
-    for other in metadata
-        .packages
-        .iter()
-        .filter(|other| other.id != package.id)
-    {
+    for other in packages {
         let path = other.root().join(contract.ledger_path);
         let captured = match other.source {
-            None => snapshot.mapped(&other.root().canonicalize()?.join(contract.ledger_path))?,
+            None => mapped(&other.root().canonicalize()?.join(contract.ledger_path))?,
             Some(_) => path.clone(),
         };
         let read = if captured.exists() { &captured } else { &path };
@@ -242,7 +268,11 @@ fn other_ledgers<M: Clone + Eq + Serialize + DeserializeOwned>(
             }
         };
         match HistoryLedger::parse(&bytes, SchemaIdentity::new(contract.schema_id_prefix)) {
-            Ok(ledger) => others.ledgers.push((other.name.clone(), ledger)),
+            Ok(ledger) => others.ledgers.push(record::OtherLedger {
+                package: other.name.clone(),
+                path,
+                ledger,
+            }),
             Err(error) => others
                 .unreadable
                 .push(format!("{} cannot be read: {error}", path.display())),

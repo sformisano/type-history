@@ -8,6 +8,7 @@ use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::btree_map::{BTreeMap, Entry};
+use std::path::PathBuf;
 use type_history_codegen::diagnostics::{
     compare_shapes, readable_path, record_version_at, shape_at, DifferenceCode,
 };
@@ -31,10 +32,55 @@ pub(crate) enum Recording<M> {
 /// The ledgers of the other packages in the Cargo graph, which define the
 /// nested histories that this package does not.
 pub(crate) struct OtherLedgers<M> {
-    /// Each readable ledger, with its package name.
-    pub(crate) ledgers: Vec<(String, HistoryLedger<M>)>,
+    /// This package's own ledger file, named in messages.
+    pub(crate) local: PathBuf,
+    /// Each readable ledger of another package.
+    pub(crate) ledgers: Vec<OtherLedger<M>>,
     /// Each ledger file that exists but cannot be read, as `PATH cannot be read: ERROR`.
     pub(crate) unreadable: Vec<String>,
+}
+
+#[cfg(test)]
+impl<M: Clone> OtherLedgers<M> {
+    /// This package's ledger at `/shop/type-history/schemas.json`, and each
+    /// other ledger at `/PACKAGE/type-history/schemas.json`.
+    pub(crate) fn for_tests(ledgers: &[(&str, &HistoryLedger<M>)]) -> Self {
+        let path = |package: &str| PathBuf::from(format!("/{package}/type-history/schemas.json"));
+        Self {
+            local: path("shop"),
+            ledgers: ledgers
+                .iter()
+                .map(|(package, ledger)| OtherLedger {
+                    package: (*package).to_owned(),
+                    path: path(package),
+                    ledger: (*ledger).clone(),
+                })
+                .collect(),
+            unreadable: Vec::new(),
+        }
+    }
+}
+
+/// One readable ledger of another package.
+pub(crate) struct OtherLedger<M> {
+    /// The package's name.
+    pub(crate) package: String,
+    /// The ledger file, as the package's source holds it.
+    pub(crate) path: PathBuf,
+    /// The ledger's entries.
+    pub(crate) ledger: HistoryLedger<M>,
+}
+
+impl<M: Clone + Eq + Serialize + DeserializeOwned> OtherLedgers<M> {
+    /// The other ledgers that define `stable_name`.
+    pub(crate) fn defining<'a>(
+        &'a self,
+        stable_name: &'a str,
+    ) -> impl Iterator<Item = &'a OtherLedger<M>> + 'a {
+        self.ledgers
+            .iter()
+            .filter(move |other| other.ledger.entries().contains_key(stable_name))
+    }
 }
 
 /// Decide every unrecorded field of one package, or refuse the whole run.
@@ -180,11 +226,7 @@ impl Owner {
         package: &str,
     ) -> std::result::Result<Self, String> {
         let nested = source.nested;
-        let owners = others
-            .ledgers
-            .iter()
-            .filter(|(_, ledger)| ledger.entries().contains_key(nested))
-            .collect::<Vec<_>>();
+        let owners = others.defining(nested).collect::<Vec<_>>();
         let local = observed.entries().get(nested);
         match (local, owners.as_slice()) {
             // A frozen version counts as frozen; an unfrozen one counts as observed.
@@ -202,8 +244,8 @@ impl Owner {
                     .collect(),
             }),
             // The version the source names counts as observed when the owner has not frozen it.
-            (None, [(owner, ledger)]) => {
-                let mut versions = ledger.entries()[nested]
+            (None, [owner]) => {
+                let mut versions = owner.ledger.entries()[nested]
                     .iter()
                     .filter(|(_, entry)| !entry.reset_draft)
                     .map(|(version, entry)| (*version, (entry.schema.shape(), true)))
@@ -212,7 +254,7 @@ impl Owner {
                     .entry(source.current)
                     .or_insert_with(|| (source.actual.clone(), false));
                 Ok(Self {
-                    package: Some(owner.clone()),
+                    package: Some(owner.package.clone()),
                     versions,
                 })
             }
@@ -226,17 +268,18 @@ impl Owner {
                     "no readable ledger of this or another package defines {nested}{unreadable}"
                 ))
             }
+            // Two packages, or two versions of one package, define the name.
             (local, _) => {
-                let mut packages = owners
+                let mut ledgers = owners
                     .iter()
-                    .map(|(owner, _)| owner.as_str())
+                    .map(|owner| format!("{} ({})", owner.package, owner.path.display()))
                     .collect::<Vec<_>>();
                 if local.is_some() {
-                    packages.insert(0, package);
+                    ledgers.insert(0, format!("{package} ({})", others.local.display()));
                 }
                 Err(format!(
-                    "the ledgers of {} all define {nested}, and stable names must be unique",
-                    packages.join(" and ")
+                    "more than one ledger defines {nested}: {}; record-nested cannot tell which one the field holds",
+                    ledgers.join(" and ")
                 ))
             }
         }
@@ -312,9 +355,9 @@ fn decide(
                 "no version of {nested} has this field's frozen structure; run `{check}`, fix what it reports, then run record-nested again"
             )),
             Some(versions) if versions.contains(&current) => Err(format!(
-                "{} have this field's frozen structure, and only you know which one wrote the stored records; make the source name that version at this field (it now names {named}), then add {}",
+                "{} have this field's frozen structure, and only you know which one wrote the stored records; the source names {named} here; if that version wrote them, add {}; if another one did, name it at this field in the source first, then run record-nested again with its --choose",
                 list(versions, " and "),
-                arguments(versions)
+                argument(current)
             )),
             Some(versions) => Err(format!(
                 "the source names {named} here, but only {} has this field's frozen structure; name that version at this field in the source, then run record-nested again",
