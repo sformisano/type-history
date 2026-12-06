@@ -16,6 +16,9 @@ Freezing protects the serialized structure of earlier records. For example, a fr
   names, types, and nested structure.
 - **Deleted history:** A frozen history or retained version cannot disappear from
   the declaration during ordinary development.
+- **Changed nested history version:** A frozen field that holds another history
+  must keep the stable name and version recorded in the ledger. See
+  [histories inside other histories](integration.md#histories-inside-other-histories).
 - **Invalid ledger:** A missing or malformed ledger fails the build. Duplicate
   JSON keys, version gaps, and inconsistent metadata are rejected too.
 
@@ -92,7 +95,8 @@ The [setup guide](setup.md#3-initialize-the-schema-file) explains `init`, and th
 [quick start](quick-start.md#2-generate-and-freeze-v1s-schema) shows `freeze`.
 Use `check` to validate existing histories.
 The command examples below use the [invoice package](guide.md).
-The remaining commands handle experimental resets or imported histories.
+The remaining commands handle experimental resets, imported histories, and
+nested history versions in older ledgers.
 
 | Command | Effect |
 | --- | --- |
@@ -103,6 +107,7 @@ The remaining commands handle experimental resets or imported histories.
 | `cargo type-history check --format json` | Report workspace checks as one JSON document |
 | `cargo type-history freeze --package invoice-history` | Freeze all [ordinary drafts](#iterate-and-discard-an-ordinary-draft) after validating the complete package |
 | `cargo type-history freeze --package invoice-history --type billing.invoice.issued --version 3` | Freeze exactly one ordinary draft or [reset reservation](#reset-and-undo) |
+| `cargo type-history record-nested --package invoice-history` | Record the nested history version in each frozen field that has none; see [record nested history versions](#record-nested-history-versions) |
 
 ### Iterate and discard an ordinary draft
 
@@ -190,6 +195,96 @@ cargo type-history import --package invoice-history \
   --from imported.json
 ```
 
+Import also compares [recorded nested versions](#record-nested-history-versions).
+A file written before Type History recorded them has no `x-type-history-version`
+keyword on a field that holds another history, so import rejects it. Its message
+gives the order of steps: import the file with the release that wrote it,
+upgrade, then run `record-nested`.
+
+### Record nested history versions
+
+A frozen field that holds another history records that history's stable name and
+version, as [histories inside other histories](integration.md#histories-inside-other-histories)
+explains. A field frozen before Type History recorded these versions has no
+`x-type-history-version` keyword. A field whose `Schema` record later became a
+history has none either. For each such field, the build fails, and `check` reports
+`nested_version_unrecorded`:
+
+```text
+shop: nested_version_unrecorded shop.order V1 $["total"]: expected "no recorded version", actual "shop.money V1"; the frozen entry predates recorded nested versions; run `cargo type-history record-nested --package shop`
+```
+
+`record-nested` adds the keyword to these fields and changes nothing else:
+
+```sh
+cargo type-history record-nested --package shop
+```
+
+The nested history and its current version come from the compiled source at each
+field. The command decides each unrecorded field with one rule:
+
+| Situation | Result |
+| --- | --- |
+| The history is in this package, and exactly one of its versions has the structure of the frozen field. An unfrozen newest version counts. | The command records that version. If the version is not frozen, its line says `(not yet frozen)`. |
+| Several versions of the history have that structure. | The command refuses the run, unless `--choose` names the version for this field. |
+| The history belongs to another package. | The command refuses the run, unless `--choose` names the version for this field. It accepts only the version that the source names at the field. |
+| The field also differs in structure from the source. | The command refuses the run. Fix the structure first. |
+
+The source must name the version that the command records. If the source names
+another version, the command refuses and tells you to name the numbered version
+in the source first. Then run the command again. A `--choose` value that differs
+from the version in the source is refused the same way.
+
+**Choose a version:** `--choose` names the version for one field. Its left side
+is the finding exactly as `check` prints it: stable name, version, and path. After
+the last `=`, give the nested version. Quote the argument, because the path
+contains `$` and quotes:
+
+```sh
+cargo type-history record-nested --package shop \
+  --choose 'shop.order V1 $["total"]=1'
+```
+
+Repeat `--choose` for each field that needs it. Choose the version whose rules
+wrote the stored records of that field. The tool cannot find this out for you.
+
+WARNING: If the stored records of one field were written under the rules of more
+than one version, no recorded version is correct for all of them. Type History
+cannot repair those records.
+
+**All or nothing:** One run decides every unrecorded field of the package.
+The command writes only when it has decided every field and the result passes the
+same validation as `freeze`. It then prints one line for each recorded version.
+If it refuses a field, it writes nothing. It prints one line for each undecided
+field, with the exact `--choose` argument to add, and exits with status 2. When
+no field needs a recorded version, it reports `no-op`.
+
+The command also refuses a result that changes more than the keyword. Review the
+ledger diff before you commit it: each changed entry gains only
+`x-type-history-version`.
+
+### Upgrade a ledger with unrecorded fields
+
+Follow these steps once for each package whose frozen entries hold another history:
+
+1. Update the Type History crates and the CLI to the same release.
+2. Run `cargo type-history check --package NAME`. Note each `nested_version_unrecorded` finding.
+3. Make sure that each of these fields names the version whose rules wrote its
+   stored records. If a field names the current alias, and the alias now selects a
+   later version, name the numbered version instead.
+4. Run `cargo type-history record-nested --package NAME`.
+5. If the command refuses fields, confirm the version for each field. Add the
+   `--choose` arguments that it prints, and run the command again.
+6. Run `check` again. It reports no finding.
+7. Review the ledger diff. Each changed entry gains only `x-type-history-version`.
+8. Commit the ledger.
+
+If CI compares the package with a released ledger, also follow the
+[order of steps for a released baseline](#released-baselines-and-recorded-nested-versions).
+
+Older releases of Type History cannot read a ledger that contains
+`x-type-history-version`. The crates and the CLI must use the same release.
+
 ### Compare with a released ledger
 
 Ordinary builds compare source against the working ledger. A reset followed by a
@@ -211,11 +306,43 @@ The check copies both ledgers and the source. It compares the released ledger wi
 Your CI job chooses the trusted released ledger. Type History does not fetch or
 authenticate it. Ordinary builds and running applications need no released ledger.
 
+### Released baselines and recorded nested versions
+
+A released ledger written before Type History recorded nested versions has no
+`x-type-history-version` keyword. After you run `record-nested`, the comparison
+with that released ledger reports `nested_version_unrecorded` for each recorded
+field, with this hint:
+
+```text
+the released ledger predates recorded nested versions; record, review, then use the recorded ledger as the baseline
+```
+
+The comparison has no rule that accepts a recorded version against an unrecorded
+released ledger.
+
+Follow this order:
+
+1. Record the versions, as the [upgrade steps](#upgrade-a-ledger-with-unrecorded-fields) describe.
+2. Review the ledger diff. Each changed entry gains only `x-type-history-version`.
+3. Commit the recorded ledger.
+4. Use the recorded ledger as the released ledger for later checks.
+
 ### Structured diagnostics
 
 Use `--format json` when another tool needs to read the results. The command writes one JSON document to stdout. A successful check exits with status 0; a failed check exits with status 2. Both `--format` and `--released-baseline` apply only to `check`.
 
 Each diagnostic has a stable `code` and an `origin`. A schema difference identifies its `stable_name`, `version`, and `path`. Paths distinguish fields, enum variants, tuple positions, and container elements. Diagnostics also provide `expected` and `actual` values, a correction `hint`, and a `location` when available. Missing values use JSON null. A compiler error can have a source location without a stable name or version.
+
+Two codes concern a history held inside another history:
+
+- `nested_version_changed`: the frozen field records one nested history version,
+  and the source holds another version, another history, or a record that is not
+  a history version.
+- `nested_version_unrecorded`: the frozen field records no version, and the source
+  holds a history version. Its hint names `record-nested`.
+
+Their `expected` and `actual` values name a version, such as `"shop.money V1"`,
+or say `"no recorded version"`.
 
 When source discovery completes and a declaration is missing, each retained version receives a `history_missing` diagnostic with its name, version, and working ledger location. Its path is empty and its actual value is null. The report orders the differences consistently. The top level has `schema_version`, `command`, `ok`, `packages`, and `errors`. Each `packages` entry has `package` and `diagnostics`.
 
@@ -250,7 +377,7 @@ change them, use an immutable source checkout.
 
 ### Failed commands and recovery
 
-Each `init`, `freeze`, `reset`, or `import` holds a package lock while it runs. Another of these commands for the same package fails at once with `is busy`. `check` does not take the lock. Before `freeze`, `reset`, or `import` replaces a ledger, it validates the proposed contents against its lifecycle snapshot. It also checks that its inputs have not changed, then reads back the result before releasing the lock.
+Each `init`, `freeze`, `reset`, `import`, or `record-nested` holds a package lock while it runs. Another of these commands for the same package fails at once with `is busy`. `check` does not take the lock. Before `freeze`, `reset`, `import`, or `record-nested` replaces a ledger, it validates the proposed contents against its lifecycle snapshot. It also checks that its inputs have not changed, then reads back the result before releasing the lock.
 
 The lock must be a regular file. A symlink is rejected without opening its target.
 The captured ledger must match the ledger read under that lock. Commands that leave
@@ -263,7 +390,7 @@ Recovery depends on whether the replacement happened:
   the ledger unchanged. Resolve the reported cause, then run the command again.
 - **After replacement:** The error includes `COMMITTED`. The command has already replaced
   the ledger. Review the ledger's diff before running another command. If it holds the
-  intended change, rerunning `freeze` or `import` reports `no-op`.
+  intended change, rerunning `freeze`, `import`, or `record-nested` reports `no-op`.
 
 An interrupted command prints no `COMMITTED` error, even when it has already replaced
 the ledger. Review the ledger's diff before running another command. An interrupted
@@ -325,7 +452,7 @@ version is frozen.
 Lifecycle commands build the lifecycle snapshot with the `dev` profile. Cargo
 `[env]` entries still apply. An entry such as
 `TYPE_HISTORY_REQUIRE_FROZEN = { value = "1", force = true }` makes the schema
-export build fail, so `check`, `freeze`, `reset`, and `import` fail.
+export build fail, so `check`, `freeze`, `reset`, `import`, and `record-nested` fail.
 
 `TYPE_HISTORY_PRIVATE_SNAPSHOT` must be unset or `1`. With `1`, each lifecycle
 command builds in a private temporary snapshot instead of reusing

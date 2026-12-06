@@ -39,6 +39,20 @@ configuration, metadata, discovery, and ledger operations separate. Lifecycle
 snapshots for every frontend share `type-history-snapshot` and
 `TYPE_HISTORY_PRIVATE_SNAPSHOT`; neither depends on the contract.
 
+`generate_versioned` also emits `TryFrom<NameV{N}> for NameV{N+1}` for each
+adjacent step of a history. The error type is the frontend's error path. A
+frontend that does not call `generate_versioned` gets no `TryFrom` impls.
+
+A generated version held inside another type carries its stable name and version.
+`ConstantShape::Version` and `SchemaShape::Version` describe it, and the frozen
+document stores it as `x-type-history-version` on the nested object. Only a value
+held inside another type carries it. No root output does:
+`resolved_wire_schema()`, `export_json_schema()`, the top-level document of a
+history, and `schemars::schema_for!` of a generated version are unchanged. A
+field's `JsonSchemaField` schema carries the keyword. A frontend with an exhaustive
+`match` on `ConstantShape`, `SchemaShape`, `DifferenceCode`, or
+`JsonSchemaErrorReason` must handle the new variants.
+
 `Declaration::with_source` attaches optional `DeclarationSource` metadata.
 Locations use one-based lines and columns from source discovery. Differences in
 `check --format json` reports point to the containing authored field, with the

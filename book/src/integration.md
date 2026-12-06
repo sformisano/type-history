@@ -128,7 +128,8 @@ Nested types follow these additional rules:
 - Public supporting records may contain private nested field types.
 - Generated history versions and current aliases can also be nested fields,
   including through `Option`. Their schema is the selected version's structure.
-  Name the numbered version, as [histories inside other histories](#histories-inside-other-histories) explains.
+  The frozen entry also records which version the field holds, as
+  [histories inside other histories](#histories-inside-other-histories) explains.
 - The `Schema` derive accepts `#[serde(deny_unknown_fields)]` on the type. It rejects
   every other Serde or Schemars attribute on the type, its fields, and its variants.
 - Place attribute macros, such as `#[serde_as]` from `serde_with`, above `#[derive(Schema)]`.
@@ -146,10 +147,12 @@ Nested types follow these additional rules:
 ### Histories inside other histories
 
 A history can be a field of another history. For example, an `Order` history can
-hold the total from a `Money` history.
+hold its total as a value of a `Money` history. `Order` is the **outer history**,
+and `Money` is the **nested history**.
 
-WARNING: A field that names the current alias `Money` can load stored money
-without its conversion. Name the numbered version, such as `MoneyV1`:
+The field can name a numbered version, such as `MoneyV1`, or the current alias
+`Money`. Both are accepted. Name the numbered version. It ties each order version
+to the money version that wrote its stored totals:
 
 <!-- example:nested-history/v1.rs -->
 ```rust
@@ -162,26 +165,72 @@ pub mod orders {
         pub currency: String,
     }
 
-    #[versioned(stable_name = "shop.order.placed")]
+    #[versioned(stable_name = "shop.order")]
     pub struct Order {
         pub total: MoneyV1,
     }
 }
 ```
 
-The alias selects the newest `Money` version in every `Order` version, including
-frozen versions.
-Suppose `Money` V2 keeps its field types and requires uppercase currency codes.
-With `pub total: Money`, a stored V1 order loads its total as `MoneyV2`.
-The V1 code `"eur"` stays lowercase, because no `Money` conversion runs.
-The build, `freeze`, and `check` all pass, because the serialized structure is unchanged.
-Only a `Money` version with a different structure fails the build of a frozen
-`Order` version that names the alias.
+When you freeze `Order` V1, its ledger entry records the nested history and its
+version on the `total` object, in the `x-type-history-version` keyword:
 
-A numbered version ties each order version to the money version it was written with.
-Stored V1 orders keep loading `MoneyV1` values after `Money` gains more versions.
-To adopt `MoneyV2`, add a field update to `Order` and convert the total in its callback
-with `MoneyV2::try_from`:
+```json
+"total": {
+  "additionalProperties": false,
+  "properties": {
+    "amount": { "format": "uint64", "minimum": 0, "type": "integer" },
+    "currency": { "type": "string" }
+  },
+  "required": ["amount", "currency"],
+  "type": "object",
+  "x-type-history-version": { "stable_name": "shop.money", "version": 1 }
+}
+```
+
+The ledger records the version that the field holds, whether the source names
+`MoneyV1` or the alias. The keyword also records a nested history inside `Option`,
+`Vec`, arrays, maps, tuples, `Box`, supporting records, and enum variants, and a
+history from another crate. The top-level document of `Money` has no keyword.
+A ledger with no nested history is unchanged.
+
+Builds and `check` compare the recorded version strictly. A frozen field must
+keep the same stable name and version, and the same structure:
+
+| Change to a frozen `Order` version | Result |
+| --- | --- |
+| `Money` gains V2, and the field names `MoneyV1` | Passes. Stored orders keep loading `MoneyV1` values. |
+| `Money` gains V2, and the field names the alias `Money` | The build fails at the field. `check` reports `nested_version_changed`. |
+| The field changes from `MoneyV1` to `MoneyV2` with no field update | The build fails, even when both versions have the same structure. `check` reports `nested_version_changed`. |
+| The field changes from `MoneyV1` to a `Schema` record with the same structure | The build fails. `check` reports `nested_version_changed` with the actual value `"no recorded version"`. |
+| A `Schema` record in the field becomes a history | The build fails. `check` reports `nested_version_unrecorded`. See [other changes to a nested history field](#other-changes-to-a-nested-history-field). |
+
+The alias selects the newest `Money` version in every `Order` version that names
+it, including frozen versions. Suppose `Money` V2 keeps its field types and
+requires uppercase currency codes. If frozen `Order` V1 names the alias, the
+build fails with this message:
+
+```text
+shop.order V1 field `total` changed its frozen wire shape; restore its type/history boundaries and add the next version. This field records shop.money V1; if it names the current alias, name that numbered version. Run the frontend history check for details
+```
+
+`cargo type-history check` reports the same field:
+
+```text
+shop: nested_version_changed shop.order V1 $["total"]: expected "shop.money V1", actual "shop.money V2"; Name the numbered version recorded in the frozen entry, not the current alias; for an intended change, restore the frozen schema and add the next containing-struct version.
+```
+
+Without this check, a stored V1 order would load its total as `MoneyV2`. Its
+code `"eur"` would stay lowercase, because no `Money` conversion runs. To fix
+the field, name `MoneyV1`. The ledger does not change, because the field still
+holds `MoneyV1`. A field that names the numbered version from the start never
+fails this way.
+
+### Adopt a newer nested version
+
+To adopt `MoneyV2`, add a field update to `Order`. Set `previous_type` to the
+version that the earlier `Order` versions hold, and convert the total in the
+callback with `MoneyV2::try_from`:
 
 <!-- example:nested-history/v2.rs -->
 ```rust
@@ -200,7 +249,7 @@ pub mod orders {
         Ok(previous.currency.to_ascii_uppercase())
     }
 
-    #[versioned(stable_name = "shop.order.placed")]
+    #[versioned(stable_name = "shop.order")]
     pub struct Order {
         #[history(updated_in = v2, previous_type = MoneyV1, backfill_fn = current_total)]
         pub total: MoneyV2,
@@ -215,12 +264,15 @@ pub mod orders {
         use type_history::Versioned;
 
         let stored: Versioned<Order> = serde_json::from_str(
-            r#"{"stable_name":"shop.order.placed","version":1,"payload":{"total":{"amount":5,"currency":"eur"}}}"#,
+            r#"{"stable_name":"shop.order","version":1,"payload":{"total":{"amount":5,"currency":"eur"}}}"#,
         ).unwrap();
         assert_eq!(Order::from_versioned(stored).unwrap().total.currency, "EUR");
     }
 }
 ```
+
+After you freeze `Order` V2, the ledger records `shop.money` V1 in `Order` V1 and
+`shop.money` V2 in `Order` V2.
 
 Each history implements `TryFrom` from every version to the next version.
 `MoneyV2::try_from` runs the same conversion as a read of a stored `MoneyV1`
@@ -236,6 +288,28 @@ To cross more than one version, convert one step at a time. For example, when
 WARNING: A history's own callback must not convert its own previous version
 with this `TryFrom`. For example, a `Money` V2 callback that calls
 `MoneyV2::try_from(previous.clone())` calls itself until the stack overflows.
+
+### Other changes to a nested history field
+
+**A `Schema` record becomes a history.** Suppose frozen `Order` V1 holds a
+`Schema` record, and you turn that record into a history with the same structure.
+The frozen entry holds a record with no recorded version, so the build fails.
+`check` reports `nested_version_unrecorded`. Choose one way forward:
+
+- Keep the `Schema` record in the frozen `Order` versions. Adopt the new history
+  in the next `Order` version with a field update.
+- Record the version with [`record-nested`](lifecycle.md#record-nested-history-versions).
+  The command records the version of the new history that has the frozen
+  structure. Choose this only when the stored values mean what that version means.
+
+**Sets.** A generated version does not implement `SetMembership`, so it cannot be
+the element of a `HashSet` or `BTreeSet` field. Hold nested history values in a
+`Vec`, an array, or a map.
+
+**Fields frozen before recorded versions.** A ledger frozen before Type History
+recorded nested versions has no keyword on these fields. The build fails, and
+`check` reports `nested_version_unrecorded`. Run `record-nested` once, as the
+[upgrade steps](lifecycle.md#upgrade-a-ledger-with-unrecorded-fields) describe.
 
 ## Enum fields
 
@@ -592,7 +666,9 @@ For example, a frozen `uint32` field admits integers from 0 through 4294967295.
 A standard JSON Schema validator that treats `format` as an annotation may accept
 4294967296. The Type History reader rejects it. External validators also need
 to implement the stored `x-type-history-profile` and `x-type-history-membership`
-contracts for fields that use them.
+contracts for fields that use them. The stored `x-type-history-version` keyword
+only names the version of a nested history. It adds no rule for the stored value,
+and a standard JSON Schema validator ignores a keyword that it does not know.
 
 For MessagePack interoperability with `rmp-serde`, encode `i128` and `u128`
 as binary values containing exactly 16 big-endian bytes. Signed values use

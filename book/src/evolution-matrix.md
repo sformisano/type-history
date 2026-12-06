@@ -93,13 +93,13 @@ whether a test has run.
 | M61 | Change a field's serialized shape without a new update record | R | The reconstructed historical schema changes, so the generated compile-time check fails |
 | M62 | Delete historical field or a previous_type record that changes reconstructed wire shape | R | Frozen wire shape/inventory mismatch |
 | M63 | Reorder fields or rename equivalent alias | S | Same canonical wire shape; callback order follows new source order |
-| M64 | Edit a callback, remove a same-type update, or substitute a type with the same storage contract | S/R | A removed update is valid only when remaining field boundaries preserve the latest version. Exact equivalence includes representation, presence, profile, and membership. The ledger does not certify callback meaning or custom `Eq`, `Hash`, `Ord`, or serialization behavior |
+| M64 | Edit a callback, remove a same-type update, or substitute a type with the same storage contract | S/R | A removed update is valid only when remaining field boundaries preserve the latest version. Exact equivalence includes representation, presence, profile, membership, and the recorded nested history version. The ledger does not certify callback meaning or custom `Eq`, `Hash`, `Ord`, or serialization behavior |
 | M65 | Discard a latest draft update | S | Remove all draft boundaries/fields, restore prior declared types and adapt current callers; infer the prior head |
 | M66 | Incomplete discard leaves draft annotation or wire-changing declared type | S/R | A remaining draft boundary keeps the draft alive and may pass development checks; removing its update but keeping a changed prior wire type fails frozen checks |
 | M67 | Draft-only history declaration deleted | S | No frozen inventory reservation; dev bytes remain disposable |
 | M68 | Frozen history declaration deleted | R | Full ordinary build inventory fails despite missing macro expansion |
 | M69 | Second successor above an unfrozen draft | R | One latest ordinary draft policy |
-| M70 | Freeze, reset, undo, or import | S | Commands validate a snapshot under a lock before writing the ledger atomically. Destructive commands require exact selectors; reset keeps the version reserved |
+| M70 | Freeze, reset, undo, import, or record nested versions | S | Commands validate a snapshot under a lock before writing the ledger atomically. Destructive commands require exact selectors; reset keeps the version reserved |
 | M71 | Reset latest shape changes earlier generated history accidentally | R | Earlier frozen assertions still active |
 | M72 | Delete reset declaration or skip its version | R | Retained reservation blocks build/release; exact undo/refreeze required |
 | M73 | Dev draft vs release draft | S/R | Warning in dev; hard error in release family and strict dev |
@@ -145,7 +145,10 @@ whether a test has run.
 | M149 | Checked UUID, decimal, or temporal adapter | S | Enable its feature and construct through `TryFrom`. Native Serde features cannot change its owned encoding |
 | M150 | Tuple arity 13–16 in a history | S | Set `derive_debug = false` and `derive_partial_eq = false`. The choices apply to every retained version; `Clone` remains required |
 | M151 | Attribute macro below a supporting type's `#[derive(Schema)]` | R | Place the macro above the derive, so `Schema` checks the attributes it adds. See [nested records](integration.md#nested-records) for the accepted type attributes |
-| M152 | Another history as a field | S | Name the numbered version, such as `MoneyV1`. The current alias selects the newest version in every retained version, so a change that keeps the structure skips its conversion. See [histories inside other histories](integration.md#histories-inside-other-histories) |
+| M152 | Another history as a field | S | The field can name a numbered version, such as `MoneyV1`, or the current alias. The frozen entry records the nested history's stable name and version. The build and `check` fail when a frozen field holds another version, including when the alias moves. Adopt a newer version with `updated_in` and a callback that can call `MoneyV2::try_from`. See [histories inside other histories](integration.md#histories-inside-other-histories) |
+| M153 | Swap a nested history version, or a nested history and a `Schema` record, in a frozen field | R | The build fails even when the structure stays the same. `check` reports `nested_version_changed` or `nested_version_unrecorded`. Keep the frozen type and add a field update in the next version. For a `Schema` record that became a history, `record-nested` can record its version instead |
+| M154 | Ledger entry frozen before nested versions were recorded | S/R | Builds and `check` reject the field with `nested_version_unrecorded`. Run [`record-nested`](lifecycle.md#record-nested-history-versions) once; it adds only the recorded version |
+| M155 | Generated history version as a set element | R | A generated version does not implement `SetMembership`. Use a sequence, an array, or a map |
 
 ## Verification and limits
 

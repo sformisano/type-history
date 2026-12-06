@@ -29,8 +29,13 @@ The limit a record needs depends on its field types and the compiler.
 | Record implementations | `Clone`, optional `Debug` and `PartialEq`, Serde serialization and deserialization, and schema support |
 | `HasHistory` on the current type | `STABLE_NAME` names the history, `VERSION` identifies the current version, and `history()` provides its decoder |
 | `History<ReceiptCreated>` | Lists supported versions and decodes their JSON payloads into the current `ReceiptCreated` |
+| `TryFrom<ReceiptCreatedV1> for ReceiptCreatedV2`, and the same for each later pair of adjacent versions | Runs the same conversion as a read of a stored record of the earlier version. The error type is `DecodeError`. The newest version has no `TryFrom` to a later version, and no conversion runs backwards. See [adopt a newer nested version](integration.md#adopt-a-newer-nested-version) |
 
 The alias and numbered structs keep the declaration's visibility. A `pub struct ReceiptCreated` produces public numbered types and a public alias.
+
+Do not write your own `From` or `TryFrom` between adjacent numbered versions,
+such as `impl From<ReceiptCreatedV1> for ReceiptCreatedV2`. It conflicts with the
+generated `TryFrom`, and Rust rejects the pair.
 
 ## Traits and declaration attributes
 
