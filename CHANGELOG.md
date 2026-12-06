@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Reject type attributes that the `Schema` derive cannot check. An attribute macro below `#[derive(Schema)]`, such as `#[serde_as]`, could change the Serde format after the schema was recorded, while builds and `check` passed. Place attribute macros above the derive. A supporting type now accepts only `#[serde(deny_unknown_fields)]`, documentation, lints, derives, `deprecated`, `must_use`, `non_exhaustive`, `repr`, `rustfmt` and `clippy` tool attributes, and Redactable helpers. Another derive's helper attribute is accepted on fields and variants, and rejected on the type.
+- Document that a field holding another history must name the numbered version, such as `MoneyV1`. The current alias can skip the nested history's conversion. See [histories inside other histories](book/src/integration.md#histories-inside-other-histories).
+- Document the `serde_json` features that Type History turns on for the whole application, and how they change ordinary types. See [shared JSON library features](book/src/integration.md#shared-json-library-features).
 
 ## 0.3.4
 
