@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Reject type attributes that the `Schema` derive cannot check. An attribute macro below `#[derive(Schema)]`, such as `#[serde_as]`, could change the Serde format after the schema was recorded, while builds and `check` passed. Place attribute macros above the derive. A supporting type now accepts only `#[serde(deny_unknown_fields)]`, documentation, lints, derives, `deprecated`, `must_use`, `non_exhaustive`, `repr`, `rustfmt` and `clippy` tool attributes, and Redactable helpers. Another derive's helper attribute is accepted on fields and variants, and rejected on the type.
 - Record which version of a nested history each frozen entry holds. A field that holds another history stores its stable name and version as `x-type-history-version` on the nested object. Builds and `check` compare it with the version that the source names at the field, so a frozen field that comes to hold another version of the nested history fails. Some changes are outside this check; see [limits of recorded nested versions](book/src/integration.md#limits-of-recorded-nested-versions). The current alias, such as `Money`, stays legal in a field; the build fails as soon as the alias selects another version. Naming the numbered version, such as `MoneyV1`, avoids that failure. See [histories inside other histories](book/src/integration.md#histories-inside-other-histories).
@@ -24,6 +24,7 @@
   - The schema export row marker is now `TYPE_HISTORY_SCHEMA_EXPORT_V3`. The CLI refuses rows of another release with a message that the crates and the CLI must be the same release.
 - Upgrade steps: see [upgrade a ledger with unrecorded fields](book/src/lifecycle.md#upgrade-a-ledger-with-unrecorded-fields).
 - Document the `serde_json` features that Type History turns on for the whole application, and how they change ordinary types. See [shared JSON library features](book/src/integration.md#shared-json-library-features).
+- Prepare all six crates at 0.4.0 with matching installation instructions.
 
 ## 0.3.4
 
