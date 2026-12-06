@@ -112,6 +112,14 @@ pub fn versioned(arguments: TokenStream, item: TokenStream) -> TokenStream {
 /// variants, empty tuple structs, and unit structs are rejected. Enums and tuple
 /// structs evolve as fields of their containing versioned structs, without their
 /// own history attributes.
+///
+/// Place attribute macros above `#[derive(Schema)]`. Rust expands a macro below
+/// the derive after `Schema` has read the type, where it could change the Serde
+/// format unseen, so `Schema` rejects it. The other accepted type attributes are
+/// documentation, lints, derives, `deprecated`, `must_use`, `non_exhaustive`,
+/// `repr`, `rustfmt` and `clippy` tool attributes, and Redactable helpers.
+/// Every other type attribute is rejected, including a helper attribute of
+/// another derive. Helper attributes on fields and variants are accepted.
 #[proc_macro_derive(Schema)]
 pub fn schema(item: TokenStream) -> TokenStream {
     match schema::expand(parse_macro_input!(item as DeriveInput)) {

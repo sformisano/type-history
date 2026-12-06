@@ -18,7 +18,7 @@ pub(super) fn expand(input: DeriveInput) -> Result<TokenStream> {
         Data::Struct(data) if matches!(&data.fields, Fields::Named(_))
     ) || matches!(&input.data, Data::Enum(_));
     for attribute in &input.attrs {
-        validate_attribute(attribute, allows_closed_container)?;
+        validate_type_attribute(attribute, allows_closed_container)?;
     }
     let facade = super::facade();
     let support = quote!(#facade::__private);
@@ -121,6 +121,57 @@ fn record(
             #(#field_aliases)*
             #schema
         },
+    ))
+}
+
+// Rust reserves these built-in names, so none of them can name an attribute
+// macro. None of them changes the code that a Serde derive generates.
+const BUILT_IN_TYPE_ATTRIBUTES: [&str; 10] = [
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "expect",
+    "forbid",
+    "deprecated",
+    "must_use",
+    "non_exhaustive",
+    "repr",
+];
+
+// History records accept the same Redactable helpers.
+const REDACTABLE_TYPE_ATTRIBUTES: [&str; 4] = ["error", "sensitive", "not_sensitive", "redactable"];
+
+// Tool attributes such as `#[rustfmt::skip]` are inert.
+const TOOLS: [&str; 2] = ["rustfmt", "clippy"];
+
+/// Accept only type attributes that cannot change the Serde contract.
+///
+/// A derive receives the attribute macros below it unexpanded. Such a macro can
+/// add Serde attributes after `Schema` has recorded the structure. A derive
+/// cannot tell that macro from another derive's helper, so both are rejected.
+/// Fields and variants need no such list, because Rust accepts attribute macros
+/// only on items.
+fn validate_type_attribute(attribute: &Attribute, closed: bool) -> Result<()> {
+    validate_attribute(attribute, closed)?;
+    let path = attribute.path();
+    // The wire check above admits `serde` only in its supported closed form.
+    // Another derive adds implementations and cannot rewrite the type.
+    if path.is_ident("serde")
+        || path.is_ident("derive")
+        || BUILT_IN_TYPE_ATTRIBUTES
+            .iter()
+            .chain(&REDACTABLE_TYPE_ATTRIBUTES)
+            .any(|name| path.is_ident(name))
+        || path.segments.len() == 2 && TOOLS.iter().any(|tool| path.segments[0].ident == tool)
+    {
+        return Ok(());
+    }
+    Err(Error::new_spanned(
+        attribute,
+        "Schema cannot check this type attribute, which may be a macro that changes the Serde \
+         format; place attribute macros above `#[derive(Schema)]`. Supported type attributes are \
+         documentation, lints, derives, Redactable helpers, and #[serde(deny_unknown_fields)]",
     ))
 }
 
@@ -250,6 +301,99 @@ mod tests {
             ),
         ] {
             assert!(expand(input).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_rejects_type_attributes_that_can_expand_after_the_derive() {
+        for input in [
+            parse_quote!(
+                #[serde_as]
+                struct Details {
+                    quantity: u32,
+                }
+            ),
+            parse_quote!(
+                #[serde_with::skip_serializing_none]
+                struct Details {
+                    quantity: Option<u32>,
+                }
+            ),
+            parse_quote!(
+                #[deny_unknown_fields]
+                struct Details {
+                    quantity: u32,
+                }
+            ),
+            parse_quote!(
+                #[other::wire]
+                struct Position(u32, String);
+            ),
+            parse_quote!(
+                #[strum(serialize_all = "snake_case")]
+                enum State {
+                    Pending,
+                }
+            ),
+        ] {
+            let error = expand(input)
+                .expect_err("unchecked type attribute")
+                .to_string();
+            assert!(
+                error.starts_with("Schema cannot check this type attribute"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_accepts_inert_type_attributes_and_member_helpers() {
+        for input in [
+            parse_quote!(
+                /// A delivery address.
+                #[allow(dead_code)]
+                #[warn(missing_docs)]
+                #[deny(unused)]
+                #[expect(dead_code)]
+                #[forbid(unsafe_code)]
+                #[deprecated]
+                #[must_use]
+                #[non_exhaustive]
+                #[repr(C)]
+                #[rustfmt::skip]
+                #[clippy::has_significant_drop]
+                #[derive(Clone, serde::Serialize)]
+                #[serde(deny_unknown_fields)]
+                #[error("Address {city}")]
+                #[redactable(policy)]
+                struct Address {
+                    #[sensitive(Secret)]
+                    city: String,
+                    #[not_sensitive]
+                    #[builder(default)]
+                    number: u32,
+                }
+            ),
+            parse_quote!(
+                #[repr(transparent)]
+                #[not_sensitive]
+                struct Identifier(#[validate(length(min = 1))] String);
+            ),
+            parse_quote!(
+                #[non_exhaustive]
+                #[derive(Default)]
+                #[sensitive]
+                enum State {
+                    #[default]
+                    Pending,
+                    Shipped {
+                        #[sensitive(Secret)]
+                        tracking: String,
+                    },
+                }
+            ),
+        ] {
+            expand(input).expect("inert attributes keep the Serde contract");
         }
     }
 

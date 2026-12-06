@@ -63,6 +63,7 @@
 - `derive_debug` and `derive_partial_eq` are optional boolean `versioned` arguments.
 - A `versioned` record accepts additional `#[derive(...)]` attributes and Redactable helpers.
 - `Schema` declares supporting field structure.
+- A `Schema` type accepts `#[serde(deny_unknown_fields)]`, documentation, lints, derives, inert built-in and tool attributes, and Redactable helpers. `Schema` rejects every other type attribute, including an attribute macro below the derive.
 - `SetMembership` and `ConstantMembership::custom` declare custom set membership.
 - `type_history::adapters` exposes checked UUID, decimal, Chrono, and Time adapters behind features.
 - `typed-floats` adds direct support for `NonNaNFinite<f32>` and `NonNaNFinite<f64>`.

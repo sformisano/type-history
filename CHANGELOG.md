@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reject type attributes that the `Schema` derive cannot check. An attribute macro below `#[derive(Schema)]`, such as `#[serde_as]`, could change the Serde format after the schema was recorded, while builds and `check` passed. Place attribute macros above the derive. A supporting type now accepts only `#[serde(deny_unknown_fields)]`, documentation, lints, derives, `deprecated`, `must_use`, `non_exhaustive`, `repr`, `rustfmt` and `clippy` tool attributes, and Redactable helpers. Another derive's helper attribute is accepted on fields and variants, and rejected on the type.
+
 ## 0.3.4
 
 - Historical reads distinguish JSON numbers from maps, preserve the sign of JSON `-0` in finite floats, reject unknown fields in supporting records and named enum variants, and require unit enum variants to use their string form. The minimum `serde_json` version is 1.0.154.
