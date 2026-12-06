@@ -131,24 +131,31 @@ shop: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 first
 
 When the nested history belongs to another package of the workspace or of its
 dependencies, the command reads that package's ledger. The version must be frozen
-there, and the line names the package:
+there, and the line names the package. A local package that declares the history
+but has not frozen it yet counts as well:
 
 ```text
 orders: shop.order V2 $["total"] holds shop.money V2, which is not frozen in package money; freeze shop.money V2 there first
 ```
 
+If more than one other ledger defines the stable name, every one of them must
+hold the version frozen; otherwise the command refuses and names them.
+
 A `reset` of a version that a frozen entry of another package records is refused
-in the same way:
+in the same way. The command sees only the packages in its own Cargo graph: the
+workspace and its dependencies. A package that depends on this one from outside
+that graph is not checked.
 
 ```text
 money: package orders: shop.order V2 $["total"] records shop.money V2; reset shop.order V2 in orders first
 ```
 
-When no readable ledger defines the nested history, the command cannot check it.
-It continues and prints one note line for each such field:
+When no readable ledger and no local package defines the nested history, the
+command cannot check it. It continues and prints one note line for each such
+field. The note names each ledger file that the command could not read:
 
 ```text
-shop: note: shop.order V1 $["total"] holds bank.money V2; no readable ledger defines bank.money, so this command cannot check that bank.money V2 is frozen
+shop: note: shop.order V1 $["total"] holds bank.money V2; no readable ledger and no local package defines bank.money, so this command cannot check that bank.money V2 is frozen
 ```
 
 A field that already records such a version before the command, such as one that
@@ -377,7 +384,10 @@ Record a package's local dependencies before the package itself, because
 
 1. Update the Type History crates and the CLI to the same release. The CLI reads
    the schema export rows that the crates print, and it refuses rows of another
-   release.
+   release. An earlier `cargo-type-history` with the new crates fails with
+   `incomplete history export; generated schema tests must run`. The new
+   `cargo-type-history` with earlier crates fails with the message that the
+   crates and the CLI must be the same release.
 2. Run `cargo type-history check --package NAME`. Note each `nested_version_unrecorded` finding.
 3. For each of these fields, find the version of the nested history whose rules
    wrote its stored records.

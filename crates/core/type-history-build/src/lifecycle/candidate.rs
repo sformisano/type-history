@@ -6,6 +6,7 @@ use crate::contract::ToolContract;
 use crate::options::LifecycleOptions;
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use type_history_codegen::diagnostics::{nested_versions, readable_path, DifferenceCode};
 use type_history_codegen::ledger::HistoryLedger;
@@ -238,13 +239,18 @@ fn frozen_in<M: Clone + Eq + Serialize + DeserializeOwned>(
         .is_some_and(|entry| !entry.reset_draft)
 }
 
-/// Whether the version that a link names is frozen in some ledger of the graph.
+/// Whether the version that a link names is frozen in the package that owns it.
 #[derive(Clone, PartialEq, Eq)]
 enum Status {
     Frozen,
-    /// Not frozen; the other package that defines the history, if any.
-    Unfrozen(Option<String>),
-    /// No readable ledger defines the history, so its state is unknown.
+    /// Not frozen in this package.
+    Local,
+    /// Not frozen in the one other package that defines or declares the history.
+    Other(String),
+    /// Several other packages define or declare the history, and not every
+    /// ledger holds the version frozen; each package, with its ledger if any.
+    Several(Vec<String>),
+    /// No readable ledger and no local package defines the history.
     Unknown,
 }
 
@@ -255,31 +261,47 @@ pub(crate) struct FreezeOrder {
 }
 
 /// A frozen entry must not newly record a nested version that is not frozen:
-/// a draft can change meaning without changing structure. The version may be
-/// frozen in this ledger or in another ledger of the graph. Links that the
-/// ledgers held before the command stay allowed.
+/// a draft can change meaning without changing structure. A history of this
+/// package is decided by this ledger; a history of other packages must be frozen
+/// in every ledger that defines it. `declared` maps a stable name to the other
+/// local packages that declare it, for histories that no ledger defines yet.
+/// Links that the ledgers held before the command stay allowed.
 pub(crate) fn freeze_order<M: Clone + Eq + Serialize + DeserializeOwned>(
     before: &HistoryLedger<M>,
     candidate: &HistoryLedger<M>,
     observed: &HistoryLedger<M>,
     others: &OtherLedgers<M>,
+    declared: &BTreeMap<String, Vec<String>>,
     reset: bool,
 ) -> FreezeOrder {
     let status = |ledger: &HistoryLedger<M>, link: &Link| {
         let (nested, version) = (link.nested.as_str(), link.version);
-        if frozen_in(ledger, nested, version)
-            || others
-                .defining(nested)
-                .any(|other| frozen_in(&other.ledger, nested, version))
-        {
-            Status::Frozen
-        } else if observed.entries().contains_key(nested) || ledger.entries().contains_key(nested) {
-            Status::Unfrozen(None)
-        } else {
-            match others.defining(nested).next() {
-                Some(other) => Status::Unfrozen(Some(other.package.clone())),
-                None => Status::Unknown,
+        if observed.entries().contains_key(nested) || ledger.entries().contains_key(nested) {
+            return if frozen_in(ledger, nested, version) {
+                Status::Frozen
+            } else {
+                Status::Local
+            };
+        }
+        let defining = others.defining(nested).collect::<Vec<_>>();
+        let mut packages = match defining.as_slice() {
+            [] => declared.get(nested).cloned().unwrap_or_default(),
+            _ if defining
+                .iter()
+                .all(|other| frozen_in(&other.ledger, nested, version)) =>
+            {
+                return Status::Frozen
             }
+            [one] => vec![one.package.clone()],
+            _ => defining
+                .iter()
+                .map(|other| format!("{} ({})", other.package, other.path.display()))
+                .collect(),
+        };
+        match packages.len() {
+            0 => Status::Unknown,
+            1 => Status::Other(packages.remove(0)),
+            _ => Status::Several(packages),
         }
     };
     let existing = links(before)
@@ -301,18 +323,28 @@ pub(crate) fn freeze_order<M: Clone + Eq + Serialize + DeserializeOwned>(
         let (entry, path, named) = (&link.entry, &link.path, link.named());
         match status {
             Status::Frozen => {}
-            Status::Unfrozen(None) if reset => order
+            Status::Local if reset => order
                 .refusals
                 .push(format!("{entry} {path} records {named}; reset {entry} first")),
-            Status::Unfrozen(None) => order.refusals.push(format!(
+            Status::Local => order.refusals.push(format!(
                 "{entry} {path} holds {named}, which is not frozen; freeze {named} first"
             )),
-            Status::Unfrozen(Some(package)) => order.refusals.push(format!(
+            Status::Other(package) => order.refusals.push(format!(
                 "{entry} {path} holds {named}, which is not frozen in package {package}; freeze {named} there first"
             )),
+            Status::Several(packages) => order.refusals.push(format!(
+                "{entry} {path} holds {named}, but more than one package defines {}: {}; not all of them hold {named} frozen, and this command cannot tell which one the field holds",
+                link.nested,
+                packages.join(" and ")
+            )),
             Status::Unknown => order.notes.push(format!(
-                "note: {entry} {path} holds {named}; no readable ledger defines {}, so this command cannot check that {named} is frozen",
-                link.nested
+                "note: {entry} {path} holds {named}; no readable ledger and no local package defines {}{}, so this command cannot check that {named} is frozen",
+                link.nested,
+                others
+                    .unreadable
+                    .iter()
+                    .map(|file| format!(" ({file})"))
+                    .collect::<String>()
             )),
         }
     }

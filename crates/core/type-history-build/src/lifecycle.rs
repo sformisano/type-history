@@ -9,6 +9,7 @@ use crate::transaction::{encoded, Transaction};
 use crate::workspace::{CargoMetadata, Package};
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -168,7 +169,26 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     };
     if matches!(options.action, Action::Freeze | Action::Reset) {
         let reset = options.action == Action::Reset && !options.undo;
-        let order = freeze_order(&before, &candidate, &observed, &others, reset);
+        let mut order = freeze_order(
+            &before,
+            &candidate,
+            &observed,
+            &others,
+            &BTreeMap::new(),
+            reset,
+        );
+        // A note means no ledger defines a history; a local package may declare it.
+        if !order.notes.is_empty() {
+            let declared = declared_histories(
+                metadata
+                    .packages
+                    .iter()
+                    .filter(|other| other.id != package.id),
+                |root| snapshot.mapped(root),
+                |root| (ops.discover)(root, Admission::ExplicitSetup),
+            );
+            order = freeze_order(&before, &candidate, &observed, &others, &declared, reset);
+        }
         for line in order.notes.iter().chain(&order.refusals) {
             eprintln!("{}: {line}", package.name);
         }
@@ -279,6 +299,32 @@ fn read_other_ledgers<'a, M: Clone + Eq + Serialize + DeserializeOwned>(
         }
     }
     Ok(others)
+}
+
+/// The other local packages that declare each stable name, read from their
+/// captured source. A package whose source cannot be discovered declares none.
+fn declared_histories<'a, M>(
+    packages: impl IntoIterator<Item = &'a Package>,
+    mapped: impl Fn(&Path) -> Result<PathBuf>,
+    discover: impl Fn(&Path) -> Result<PackageInventory<M>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut declared = BTreeMap::<String, Vec<String>>::new();
+    for other in packages.into_iter().filter(|other| other.source.is_none()) {
+        let inventory = other
+            .root()
+            .canonicalize()
+            .map_err(Into::into)
+            .and_then(|root| mapped(&root))
+            .and_then(|root| discover(&root));
+        for declaration in inventory.map_or_else(|_| Vec::new(), |inventory| inventory.declarations)
+        {
+            declared
+                .entry(declaration.stable_name)
+                .or_default()
+                .push(other.name.clone());
+        }
+    }
+    declared
 }
 
 fn check<M: Clone + Eq + Serialize + DeserializeOwned>(

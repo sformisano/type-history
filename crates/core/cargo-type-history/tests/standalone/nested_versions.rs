@@ -736,6 +736,15 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
         &format!("use history_api::versioned;\n{MONEY_V1}"),
     );
     fixture.write("orders/src/lib.rs", &orders("money::MoneyV1"));
+    // Crate a's ledger is still empty: crate b cannot freeze first.
+    let empty = fixture.read(ledger);
+    order_refused(
+        &fixture.cli(&["freeze", "--package", "orders"]),
+        "orders",
+        "freeze",
+        r#"shop.order V1 $["total"] holds shop.money V1, which is not frozen in package money; freeze shop.money V1 there first"#,
+    );
+    assert_eq!(fixture.read(ledger), empty);
     for name in ["money", "orders"] {
         success(&fixture.cli(&["freeze", "--package", name]));
     }

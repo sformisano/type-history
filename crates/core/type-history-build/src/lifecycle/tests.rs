@@ -323,6 +323,7 @@ fn links(
         candidate,
         observed,
         &OtherLedgers::for_tests(&[]),
+        &BTreeMap::new(),
         reset,
     );
     assert!(order.notes.is_empty(), "{:?}", order.notes);
@@ -442,7 +443,14 @@ fn freeze_refuses_a_draft_version_of_another_package_and_notes_an_unknown_one() 
         freeze_candidate(&empty, &observed, &options(&["freeze", "-p", "shop"])).unwrap();
     let check = |bank: &TestBaseline| {
         let others = OtherLedgers::for_tests(&[("bank", bank)]);
-        let order = freeze_order(&empty, &candidate, &observed, &others, false);
+        let order = freeze_order(
+            &empty,
+            &candidate,
+            &observed,
+            &others,
+            &BTreeMap::new(),
+            false,
+        );
         (order.refusals, order.notes)
     };
     let draft = r#"shop.order V1 $["total"] holds bank.money V2, which is not frozen in package bank; freeze bank.money V2 there first"#;
@@ -464,13 +472,14 @@ fn freeze_refuses_a_draft_version_of_another_package_and_notes_an_unknown_one() 
         &candidate,
         &observed,
         &OtherLedgers::for_tests(&[]),
+        &BTreeMap::new(),
         false,
     );
     assert!(order.refusals.is_empty());
     assert_eq!(
         order.notes,
         [
-            r#"note: shop.order V1 $["total"] holds bank.money V2; no readable ledger defines bank.money, so this command cannot check that bank.money V2 is frozen"#
+            r#"note: shop.order V1 $["total"] holds bank.money V2; no readable ledger and no local package defines bank.money, so this command cannot check that bank.money V2 is frozen"#
         ]
     );
     // A link that the ledger already holds gets neither line.
@@ -479,6 +488,7 @@ fn freeze_refuses_a_draft_version_of_another_package_and_notes_an_unknown_one() 
         &candidate,
         &observed,
         &OtherLedgers::for_tests(&[("bank", &bank_v1)]),
+        &BTreeMap::new(),
         false,
     );
     assert!(order.refusals.is_empty() && order.notes.is_empty());
@@ -502,7 +512,7 @@ fn reset_refuses_a_version_that_another_package_records() {
     let reset = reset_candidate(&frozen, &options(&money)).unwrap();
     let refusals = |shop: &TestBaseline, before: &TestBaseline| {
         let others = OtherLedgers::for_tests(&[("shop", shop)]);
-        freeze_order(before, &reset, &frozen, &others, true).refusals
+        freeze_order(before, &reset, &frozen, &others, &BTreeMap::new(), true).refusals
     };
     let shop = entries(&[("shop.order", 1, holding("bank.money", 2), false)]);
     assert_eq!(
@@ -601,5 +611,191 @@ fn other_ledgers_are_read_from_the_capture_in_place_or_reported_unreadable() {
         )),
         "{:?}",
         others.unreadable
+    );
+}
+
+#[test]
+fn freeze_refuses_a_history_that_a_local_package_declares_but_never_froze() {
+    let observed = entries(&[("shop.order", 1, holding("bank.money", 2), false)]);
+    let empty = entries(&[]);
+    let candidate =
+        freeze_candidate(&empty, &observed, &options(&["freeze", "-p", "shop"])).unwrap();
+    let unreadable = OtherLedgers {
+        unreadable: vec!["/vault/type-history/schemas.json cannot be read: broken".to_owned()],
+        ..OtherLedgers::for_tests(&[("bank", &empty)])
+    };
+    let check = |declared: &[(&str, &[&str])]| {
+        let declared = declared
+            .iter()
+            .map(|(name, packages)| {
+                let packages = packages.iter().map(|package| package.to_string()).collect();
+                (name.to_string(), packages)
+            })
+            .collect();
+        let order = freeze_order(&empty, &candidate, &observed, &unreadable, &declared, false);
+        (order.refusals, order.notes)
+    };
+    // The readable ledger `{}` of the declaring package proves nothing is frozen.
+    assert_eq!(
+        check(&[("bank.money", &["bank"])]),
+        (
+            vec![r#"shop.order V1 $["total"] holds bank.money V2, which is not frozen in package bank; freeze bank.money V2 there first"#.to_owned()],
+            vec![]
+        )
+    );
+    assert_eq!(
+        check(&[("bank.money", &["bank", "vault"])]),
+        (
+            vec![r#"shop.order V1 $["total"] holds bank.money V2, but more than one package defines bank.money: bank and vault; not all of them hold bank.money V2 frozen, and this command cannot tell which one the field holds"#.to_owned()],
+            vec![]
+        )
+    );
+    // Only a history that nothing defines or declares gets the note, which names
+    // each ledger that could not be read.
+    assert_eq!(
+        check(&[("bank.other", &["bank"])]),
+        (
+            vec![],
+            vec![r#"note: shop.order V1 $["total"] holds bank.money V2; no readable ledger and no local package defines bank.money (/vault/type-history/schemas.json cannot be read: broken), so this command cannot check that bank.money V2 is frozen"#.to_owned()]
+        )
+    );
+}
+
+#[test]
+fn a_local_history_is_decided_by_the_local_ledger_and_a_shared_name_by_every_ledger() {
+    let before = entries(&[("shop.money", 1, amount(), false)]);
+    let observed = entries(&[
+        ("shop.money", 1, amount(), false),
+        ("shop.money", 2, amount(), false),
+        ("shop.order", 1, holding("shop.money", 2), false),
+    ]);
+    let order = [
+        "freeze",
+        "-p",
+        "shop",
+        "--type",
+        "shop.order",
+        "--version",
+        "1",
+    ];
+    let candidate = freeze_candidate(&before, &observed, &options(&order)).unwrap();
+    let both = entries(&[
+        ("shop.money", 1, amount(), false),
+        ("shop.money", 2, amount(), false),
+    ]);
+    // Another ledger that freezes the same stable name does not freeze the local draft.
+    let others = OtherLedgers::for_tests(&[("bank", &both)]);
+    assert_eq!(
+        freeze_order(
+            &before,
+            &candidate,
+            &observed,
+            &others,
+            &BTreeMap::new(),
+            false
+        )
+        .refusals,
+        [
+            r#"shop.order V1 $["total"] holds shop.money V2, which is not frozen; freeze shop.money V2 first"#
+        ]
+    );
+
+    // A history of other packages must be frozen in every ledger that defines it.
+    let observed = entries(&[("shop.order", 1, holding("bank.money", 2), false)]);
+    let empty = entries(&[]);
+    let candidate =
+        freeze_candidate(&empty, &observed, &options(&["freeze", "-p", "shop"])).unwrap();
+    let frozen = entries(&[
+        ("bank.money", 1, amount(), false),
+        ("bank.money", 2, amount(), false),
+    ]);
+    let draft = entries(&[("bank.money", 1, amount(), false)]);
+    let refusals = |vault: &TestBaseline| {
+        let others = OtherLedgers::for_tests(&[("bank", &frozen), ("vault", vault)]);
+        freeze_order(
+            &empty,
+            &candidate,
+            &observed,
+            &others,
+            &BTreeMap::new(),
+            false,
+        )
+        .refusals
+    };
+    assert!(refusals(&frozen).is_empty());
+    assert_eq!(
+        refusals(&draft),
+        [
+            r#"shop.order V1 $["total"] holds bank.money V2, but more than one package defines bank.money: bank (/bank/type-history/schemas.json) and vault (/vault/type-history/schemas.json); not all of them hold bank.money V2 frozen, and this command cannot tell which one the field holds"#
+        ]
+    );
+}
+
+#[test]
+fn declared_histories_are_read_from_the_captured_source_of_local_packages() {
+    use crate::inventory::Admission;
+    use crate::workspace::Package;
+    use std::path::{Path, PathBuf};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mirror = root.join("mirror");
+    let mapped =
+        |path: &Path| -> Result<PathBuf> { Ok(mirror.join(path.strip_prefix("/").unwrap())) };
+    let package = |name: &str, source: Option<&str>, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        for (file, text) in files {
+            let path = mapped(&root.join(name)).unwrap().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Package {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            manifest_path: root.join(name).join("Cargo.toml"),
+            source: source.map(str::to_owned),
+            targets: Vec::new(),
+            dependencies: Vec::new(),
+        }
+    };
+    let manifest = |name: &str, dependencies: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\n{dependencies}")
+    };
+    let consumer = |name: &str| {
+        package(
+            name,
+            None,
+            &[
+                ("Cargo.toml", &manifest(name, "type-history = \"0.3\"\n")),
+                (
+                    "src/lib.rs",
+                    "use type_history::versioned;\n#[versioned(stable_name = \"bank.money\")]\npub struct Money {\n    pub amount: u64,\n}\n",
+                ),
+            ],
+        )
+    };
+    let bank = consumer("bank");
+    let registry = Package {
+        source: Some("registry+https://example.invalid/index".to_owned()),
+        ..consumer("vault")
+    };
+    let plain = package(
+        "plain",
+        None,
+        &[
+            ("Cargo.toml", &manifest("plain", "")),
+            ("src/lib.rs", "pub fn plain() {}\n"),
+        ],
+    );
+    let binary = package("binary", None, &[("Cargo.toml", &manifest("binary", ""))]);
+    let discover = |root: &Path| crate::discover::read(root, Admission::ExplicitSetup);
+    // A package that does not use Type History declares nothing; one whose
+    // source cannot be read fails discovery and is skipped.
+    let captured = |package: &Package| mapped(package.root()).unwrap();
+    assert_eq!(discover(&captured(&plain)).unwrap().declarations.len(), 0);
+    assert!(discover(&captured(&binary)).is_err());
+    let declared = super::declared_histories([&bank, &registry, &plain, &binary], mapped, discover);
+    assert_eq!(
+        declared,
+        BTreeMap::from([("bank.money".to_owned(), vec!["bank".to_owned()])])
     );
 }
