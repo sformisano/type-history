@@ -180,13 +180,14 @@ Only a `Money` version with a different structure fails the build of a frozen
 
 A numbered version ties each order version to the money version it was written with.
 Stored V1 orders keep loading `MoneyV1` values after `Money` gains more versions.
-To adopt `MoneyV2`, add a field update to `Order` and convert the total in its callback:
+To adopt `MoneyV2`, add a field update to `Order` and convert the total in its callback
+with `MoneyV2::try_from`:
 
 <!-- example:nested-history/v2.rs -->
 ```rust
 pub mod orders {
     use std::convert::Infallible;
-    use type_history::versioned;
+    use type_history::{versioned, DecodeError};
 
     #[versioned(stable_name = "shop.money")]
     pub struct Money {
@@ -205,11 +206,8 @@ pub mod orders {
         pub total: MoneyV2,
     }
 
-    fn current_total(previous: &OrderV1) -> Result<MoneyV2, Infallible> {
-        Ok(MoneyV2 {
-            amount: previous.total.amount,
-            currency: uppercase(&previous.total)?,
-        })
+    fn current_total(previous: &OrderV1) -> Result<MoneyV2, DecodeError> {
+        MoneyV2::try_from(previous.total.clone())
     }
 
     #[test]
@@ -224,9 +222,20 @@ pub mod orders {
 }
 ```
 
-The callback builds `MoneyV2` itself and reuses the `uppercase` rule.
-Type History converts a `Money` value only when it reads a stored `Money` record.
-It has no public function that converts `MoneyV1` to `MoneyV2`.
+Each history implements `TryFrom` from every version to the next version.
+`MoneyV2::try_from` runs the same conversion as a read of a stored `MoneyV1`
+record, so the `Order` callback does not copy the `uppercase` rule.
+The error type is `DecodeError`. If the `Money` conversion fails, the `Order`
+error reports the `Order` step and keeps the `Money` error as its source.
+The newest version has no `TryFrom` to a later version, and no conversion runs backwards.
+
+To cross more than one version, convert one step at a time. For example, when
+`Order` adopts a `MoneyV3`:
+`MoneyV3::try_from(MoneyV2::try_from(previous.total.clone())?)`.
+
+WARNING: A history's own callback must not convert its own previous version
+with this `TryFrom`. For example, a `Money` V2 callback that calls
+`MoneyV2::try_from(previous.clone())` calls itself until the stack overflows.
 
 ## Enum fields
 

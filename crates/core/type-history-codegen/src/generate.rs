@@ -156,6 +156,10 @@ pub fn generate_history_with_options(
 /// Emit these items alongside [`generate_history`] to add `into_versioned` and
 /// `from_versioned` and support for the Serde wrapper. The support facade must
 /// provide `VersionedHistory` and `Versioned`.
+///
+/// Each adjacent step also gets `TryFrom<NameV{N}> for NameV{N+1}`, which runs
+/// the same conversion as a historical read. Another history's callback can
+/// then reuse it.
 pub fn generate_versioned(
     input: &RecordInput,
     stable_name: &str,
