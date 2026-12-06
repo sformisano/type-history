@@ -29,6 +29,13 @@ pub enum UnitOnly { Ready, Done }
 #[versioned(stable_name = "diagnostics.supported")]
 pub struct History { pub value: u32 }
 
+#[derive(Serialize, Deserialize, Schema)]
+pub struct HistoryNewtype(pub HistoryV1);
+
+#[derive(Serialize, Deserialize, Schema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryHolder { pub history: HistoryV1 }
+
 fn describe<T: JsonSchema + ResolvedSchema>() -> Value {
     json!({ "schema": export_json_schema::<T>(), "name": T::schema_name(), "id": T::schema_id(), "wire": T::resolved_wire_schema() })
 }
@@ -46,6 +53,8 @@ pub fn print_supported_output() {
     println!("{}", json!({
         "record": describe::<Record>(), "nested": describe::<Nested>(), "choice": describe::<Choice>(),
         "empty": describe::<Empty>(), "unit": describe::<UnitOnly>(), "history": describe::<History>(),
+        "history_v1": describe::<HistoryV1>(), "history_newtype": describe::<HistoryNewtype>(),
+        "history_holder": describe::<HistoryHolder>(),
         "bytes": bytes, "empty_bytes": serde_json::to_string(&Empty {}).unwrap(),
         "unit_bytes": serde_json::to_string(&UnitOnly::Ready).unwrap(), "history_bytes": history_bytes,
     }));

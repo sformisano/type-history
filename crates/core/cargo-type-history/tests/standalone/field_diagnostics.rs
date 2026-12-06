@@ -1,5 +1,5 @@
 use super::support::{success, text, Fixture};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const SUPPORT: &str = r#"
 use history_api::{versioned, Schema};
@@ -140,6 +140,23 @@ fn supported_fields_keep_schema_identity_and_serialized_values() {
     assert_eq!(
         value["history_bytes"],
         r#"{"stable_name":"diagnostics.supported","version":1,"payload":{"value":9}}"#
+    );
+    // Only a value held inside another type records its history version.
+    let bare = &value["history_v1"]["wire"];
+    assert_eq!(bare["kind"], "record");
+    for root in ["history", "history_v1", "history_newtype"] {
+        let schema = value[root]["schema"].as_object().unwrap();
+        assert!(!schema.contains_key("x-type-history-version"), "{root}");
+        assert_eq!(&value[root]["wire"], bare, "{root}");
+    }
+    let held = &value["history_holder"];
+    assert_eq!(
+        held["schema"]["properties"]["history"]["x-type-history-version"],
+        json!({"stable_name": "diagnostics.supported", "version": 1})
+    );
+    assert_eq!(
+        held["wire"]["fields"][0]["schema"],
+        json!({"kind": "version", "stable_name": "diagnostics.supported", "version": 1, "value": bare})
     );
     println!("FIELD-COMPATIBILITY {value}");
 }
