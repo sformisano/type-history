@@ -106,6 +106,9 @@ pub(super) fn generate(
         )?;
         let field_contract = crate::json_schema_derive::field_impl_for_derived(&name, &support);
         let wire_marker = format_ident!("__TypeHistory{}Wire", name);
+        let record_marker = super::record_marker(&name);
+        let stable_name = context.stable_name;
+        let number = version.version;
         // Authored derives can read record docs as templates on every version.
         // Without them, only the current version carries docs, so doc examples
         // do not run again for each historical version.
@@ -124,13 +127,29 @@ pub(super) fn generate(
             #visibility struct #name { #(#field_declarations),* }
             #schema_impl
             #codecs
+            // The record structure alone: the history's own frozen document.
+            #[doc(hidden)]
+            #visibility struct #record_marker;
+            impl #support_path::WireNode for #record_marker {
+                const SHAPE: #support_path::ConstantShape = <#wire_type as #support_path::WireNode>::SHAPE;
+            }
+            // As a field of another type, this version also carries its identity.
             #[doc(hidden)]
             #visibility struct #wire_marker;
             impl #support_path::WireNode for #wire_marker {
-                const SHAPE: #support_path::ConstantShape = <#wire_type as #support_path::WireNode>::SHAPE;
+                const SHAPE: #support_path::ConstantShape = #support_path::ConstantShape::Version(
+                    #support_path::ConstantVersion { stable_name: #stable_name, version: #number },
+                    &<#record_marker as #support_path::WireNode>::SHAPE,
+                );
             }
             impl #support_path::NonOptionalNode for #wire_marker {}
-            impl #support_path::ResolvedSchema for #name { type Wire = #wire_marker; }
+            impl #support_path::ResolvedSchema for #name {
+                type Wire = #wire_marker;
+                // The history's own schema is its record. Only a containing type sees the identity.
+                fn resolved_wire_schema() -> #support_path::SchemaShape {
+                    <#record_marker as #support_path::WireNode>::schema().normalized()
+                }
+            }
             #field_contract
         });
         let contract_fields = fields.iter().map(|field| {

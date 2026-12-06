@@ -21,6 +21,7 @@ mod shape;
 mod tuples;
 pub use constant::{
     ConstantFields, ConstantItems, ConstantName, ConstantShape, ConstantVariant, ConstantVariants,
+    ConstantVersion,
 };
 pub use json_schema::{apply_named_presence, export_json_schema, FieldSchema, JsonSchemaField};
 pub use membership::{ConstantMembership, Membership, SetMembership};

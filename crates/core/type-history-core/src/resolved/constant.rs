@@ -29,6 +29,31 @@ pub enum ConstantShape {
     Profile(StorageProfile),
     Record(ConstantFields),
     Enum(ConstantVariants),
+    /// One numbered version of another history, nested as a value.
+    Version(ConstantVersion, &'static Self),
+}
+/// Stable name and version number of a nested history version.
+#[derive(Debug, Clone, Copy)]
+pub struct ConstantVersion {
+    pub stable_name: &'static str,
+    pub version: u32,
+}
+impl ConstantVersion {
+    pub const fn same(&self, other: &Self) -> bool {
+        let a = self.stable_name.as_bytes();
+        let b = other.stable_name.as_bytes();
+        if self.version != other.version || a.len() != b.len() {
+            return false;
+        }
+        let mut index = 0;
+        while index < a.len() {
+            if a[index] != b[index] {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
 }
 #[derive(Clone, Copy)]
 pub enum ConstantName {
@@ -88,6 +113,7 @@ impl ConstantShape {
             (Self::Profile(a), Self::Profile(b)) => a.same(*b),
             (Self::Record(a), Self::Record(b)) => a.same(b),
             (Self::Enum(a), Self::Enum(b)) => a.same(b),
+            (Self::Version(a, av), Self::Version(b, bv)) => a.same(b) && av.same(bv),
             _ => false,
         }
     }
@@ -133,6 +159,11 @@ impl ConstantShape {
             },
             Self::Enum(variants) => SchemaShape::Enum {
                 variants: variants.variants(),
+            },
+            Self::Version(identity, value) => SchemaShape::Version {
+                stable_name: identity.stable_name.to_owned(),
+                version: identity.version,
+                value: Box::new(value.schema()),
             },
         }
     }

@@ -214,6 +214,9 @@ pub enum JsonSchemaErrorReason {
     /// A set membership declaration was malformed.
     #[error("`x-type-history-membership` must be a strict tree of nonempty IDs")]
     Membership,
+    /// A nested history identity was malformed or not on a record.
+    #[error("`x-type-history-version` must give a stable name and a positive version on a record")]
+    NestedVersion,
     /// A profile ID was unknown or used the wrong primitive representation.
     #[error("`x-type-history-profile` must be recognized and match its declared JSON type")]
     Profile,

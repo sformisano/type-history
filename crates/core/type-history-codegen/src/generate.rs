@@ -171,6 +171,11 @@ pub fn generate_versioned(
     with_lints(&input.attributes, versioned::generate(&context))
 }
 
+/// Marker holding one generated version's record structure without its identity.
+fn record_marker(payload: &Ident) -> Ident {
+    format_ident!("__TypeHistory{}Record", payload)
+}
+
 struct Context<'a> {
     input: &'a RecordInput,
     history: &'a AuthorizedHistory,

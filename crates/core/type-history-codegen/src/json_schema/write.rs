@@ -1,5 +1,5 @@
 //! Canonical closed-shape JSON Schema writer.
-use super::collections::MEMBERSHIP_KEY;
+use super::collections::{MEMBERSHIP_KEY, VERSION_KEY};
 use super::normalize::{optional_wrapper, sort_by_canonical_text, unit_constant};
 use super::profiles::PROFILE_KEY;
 use serde_json::{Map, Value};
@@ -57,6 +57,20 @@ pub(super) fn write_node(shape: &SchemaShape) -> Value {
         }
         SchemaShape::Record { fields } => return write_record(fields),
         SchemaShape::Enum { variants } => return write_enum(variants),
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value,
+        } => {
+            let mut node = write_node(value);
+            let mut identity = Map::new();
+            identity.insert("stable_name".to_owned(), stable_name.clone().into());
+            identity.insert("version".to_owned(), (*version).into());
+            node.as_object_mut()
+                .expect("written nodes are objects")
+                .insert(VERSION_KEY.to_owned(), Value::Object(identity));
+            return node;
+        }
     }
     Value::Object(object)
 }

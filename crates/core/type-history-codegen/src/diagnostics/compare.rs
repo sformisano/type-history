@@ -96,6 +96,46 @@ impl Differences {
             (SchemaShape::Profile { profile: a }, SchemaShape::Profile { profile: b }) => {
                 self.push(DifferenceCode::ProfileChanged, path, a, b)
             }
+            (
+                SchemaShape::Version {
+                    stable_name: an,
+                    version: av,
+                    value: a,
+                },
+                SchemaShape::Version {
+                    stable_name: bn,
+                    version: bv,
+                    value: b,
+                },
+            ) => {
+                if (an, av) != (bn, bv) {
+                    self.push(
+                        DifferenceCode::NestedVersionChanged,
+                        path,
+                        format!("{an} V{av}"),
+                        format!("{bn} V{bv}"),
+                    );
+                }
+                self.shape(a, b, path);
+            }
+            // The frozen entry predates recorded versions, or the type became a history later.
+            // Report it by name; the comparison itself stays exact.
+            (
+                SchemaShape::Record { .. },
+                SchemaShape::Version {
+                    stable_name,
+                    version,
+                    value,
+                },
+            ) => {
+                self.push(
+                    DifferenceCode::NestedVersionUnrecorded,
+                    path,
+                    "no recorded version",
+                    format!("{stable_name} V{version}"),
+                );
+                self.shape(expected, value, path);
+            }
             _ => self.push(DifferenceCode::ShapeKindChanged, path, expected, actual),
         }
     }

@@ -91,9 +91,14 @@ impl<T: JsonSchemaField, const LENGTH: usize> JsonSchemaField for [T; LENGTH] {
 /// This preserves schema documentation and custom field adapters. Frozen
 /// lifecycle documents derive separately from the resolved structural shape.
 pub fn export_json_schema<T: JsonSchema>() -> Value {
-    SchemaSettings::draft2020_12()
+    let mut document = SchemaSettings::draft2020_12()
         .with(|settings| settings.inline_subschemas = true)
         .into_generator()
         .into_root_schema_for::<T>()
-        .to_value()
+        .to_value();
+    // A history's own document is identified by its `$id`, not as a nested version.
+    if let Some(root) = document.as_object_mut() {
+        root.remove(presence::VERSION_KEY);
+    }
+    document
 }

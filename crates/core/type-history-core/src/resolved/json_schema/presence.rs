@@ -19,9 +19,19 @@ pub fn apply_named_presence(schema: &mut Schema, shape: &ConstantShape) {
     match shape {
         ConstantShape::Record(fields) => record(object, fields),
         ConstantShape::Enum(variants) => enumeration(object, variants),
+        ConstantShape::Version(identity, value) => {
+            let mut recorded = Map::new();
+            recorded.insert("stable_name".to_owned(), identity.stable_name.into());
+            recorded.insert("version".to_owned(), identity.version.into());
+            object.insert(VERSION_KEY.to_owned(), Value::Object(recorded));
+            apply_named_presence(schema, value);
+        }
         _ => {}
     }
 }
+
+/// Keyword that records a nested history version in a schema document.
+pub(crate) const VERSION_KEY: &str = "x-type-history-version";
 
 fn record(object: &mut Map<String, Value>, mut fields: &ConstantFields) {
     let mut required = Vec::new();

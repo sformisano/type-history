@@ -68,6 +68,15 @@ pub enum SchemaShape {
         /// Variants in canonical name order after normalization.
         variants: Vec<SchemaVariant>,
     },
+    /// One numbered version of another history, nested as a value.
+    Version {
+        /// Stable name of the nested history.
+        stable_name: String,
+        /// Version number of the nested history.
+        version: u32,
+        /// Record shape of that version.
+        value: Box<SchemaShape>,
+    },
 }
 
 impl SchemaShape {
@@ -85,6 +94,15 @@ impl SchemaShape {
                 length,
             },
             Self::Map { value } => Self::Map {
+                value: Box::new(value.normalized()),
+            },
+            Self::Version {
+                stable_name,
+                version,
+                value,
+            } => Self::Version {
+                stable_name,
+                version,
                 value: Box::new(value.normalized()),
             },
             Self::Set { value, membership } => Self::Set {

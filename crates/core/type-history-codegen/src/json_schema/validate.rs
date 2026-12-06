@@ -13,6 +13,22 @@ pub(super) fn shape(value: &SchemaShape, path: &str) -> Result<(), JsonSchemaErr
         | SchemaShape::Array { value, .. }
         | SchemaShape::Set { value, .. } => shape(value, &format!("{path}/items")),
         SchemaShape::Map { value } => shape(value, &format!("{path}/additionalProperties")),
+        SchemaShape::Version {
+            stable_name,
+            version,
+            value: inner,
+        } => {
+            if stable_name.is_empty()
+                || *version == 0
+                || !matches!(**inner, SchemaShape::Record { .. })
+            {
+                return Err(JsonSchemaError::at(
+                    path,
+                    JsonSchemaErrorReason::NestedVersion,
+                ));
+            }
+            shape(inner, path)
+        }
         SchemaShape::Tuple { items } => tuple(items, path),
         SchemaShape::Record { fields } => record(fields, path),
         SchemaShape::Enum { variants } => {

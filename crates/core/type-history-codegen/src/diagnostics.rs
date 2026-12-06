@@ -29,6 +29,10 @@ pub enum DifferenceCode {
     MembershipChanged,
     /// A logical storage profile changed.
     ProfileChanged,
+    /// A nested history field names another history or another version.
+    NestedVersionChanged,
+    /// A frozen entry holds a nested history without its recorded version.
+    NestedVersionUnrecorded,
     /// A previously present variant is absent.
     VariantMissing,
     /// A new variant appears in a frozen enum.
@@ -50,6 +54,8 @@ impl DifferenceCode {
             Self::ArrayLengthChanged => "array_length_changed",
             Self::MembershipChanged => "membership_changed",
             Self::ProfileChanged => "profile_changed",
+            Self::NestedVersionChanged => "nested_version_changed",
+            Self::NestedVersionUnrecorded => "nested_version_unrecorded",
             Self::VariantMissing => "variant_missing",
             Self::VariantAdded => "variant_added",
             Self::VariantKindChanged => "variant_kind_changed",
