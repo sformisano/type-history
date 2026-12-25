@@ -91,6 +91,7 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
     choices: &[NestedChoice],
     contract: &ToolContract,
     package: &str,
+    dependency_has_draft: impl Fn(&str) -> bool,
 ) -> Result<Recording<M>> {
     let check = format!("cargo {} check --package {package}", contract.command);
     let unrecorded = DiagnosticCode::Shape(DifferenceCode::NestedVersionUnrecorded);
@@ -154,11 +155,19 @@ pub(crate) fn record_candidate<M: Clone + Eq + Serialize + DeserializeOwned>(
         if !record_version_at(shape, &finding.path, nested, chosen) {
             return Err("unresolved nested path".into());
         }
-        // Each version is frozen in its owner's ledger, or not yet.
-        let unfrozen = owner
-            .ok()
-            .and_then(|owner| owner.versions.get(&chosen).map(|(_, frozen)| !frozen))
-            .unwrap_or(false);
+        let unfrozen = match owner {
+            Ok(owner) => owner
+                .versions
+                .get(&chosen)
+                .is_some_and(|(_, frozen)| !frozen),
+            // An explicit choice can decide a field whose local dependency
+            // declares a history that no ledger has frozen yet.
+            Err(_) => {
+                !observed.entries().contains_key(nested)
+                    && others.defining(nested).next().is_none()
+                    && dependency_has_draft(nested)
+            }
+        };
         lines.push(format!(
             "recorded {nested} V{chosen} in {field}{}",
             if unfrozen { " (not yet frozen)" } else { "" }

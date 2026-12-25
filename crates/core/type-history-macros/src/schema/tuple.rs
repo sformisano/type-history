@@ -3,13 +3,14 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Attribute, Error, FieldsUnnamed, Ident, Result, Visibility};
-use type_history_codegen::lint_attributes::scoped_field_type;
+use type_history_codegen::lint_attributes::scoped_field_type_for_owner;
 
 use super::validate_attribute;
 
 pub(super) fn expand(
     fields: &FieldsUnnamed,
     name: &Ident,
+    owner: &Ident,
     visibility: &Visibility,
     helper: &Ident,
     attributes: &[Attribute],
@@ -30,7 +31,8 @@ pub(super) fn expand(
         .iter()
         .enumerate()
         .map(|(index, field)| {
-            let (ty, declaration) = scoped_field_type(name, index, &field.ty, &field.attrs);
+            let (ty, declaration) =
+                scoped_field_type_for_owner(name, owner, index, &field.ty, &field.attrs);
             aliases.push(declaration);
             ty
         })

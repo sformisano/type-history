@@ -3,6 +3,109 @@
 use super::support::{failure, success, Fixture};
 
 #[test]
+fn record_lint_allowances_pass_clippy() {
+    let fixture = Fixture::empty();
+    success(&fixture.cli(&["init", "--package", "standalone-history-consumer"]));
+    fixture.write(
+        "src/lib.rs",
+        r#"
+#[history_api::versioned(stable_name = "example.lint.history")]
+#[allow(non_snake_case)]
+pub struct History {
+    pub itemCount: u32,
+}
+
+#[derive(history_api::Schema)]
+#[allow(non_snake_case)]
+pub struct Supporting {
+    pub itemCount: u32,
+}
+"#,
+    );
+    success(&fixture.cargo(&["clippy", "--locked", "--offline"]));
+    success(&fixture.cargo(&["clippy", "--locked", "--offline", "--", "-D", "warnings"]));
+}
+
+#[test]
+fn deprecated_schema_owners_compile_and_authored_uses_still_warn() {
+    let fixture = Fixture::empty();
+    success(&fixture.cli(&["init", "--package", "standalone-history-consumer"]));
+    let source = r#"
+#![deny(warnings)]
+
+pub trait ValueType {
+    type Value;
+}
+
+#[derive(history_api::Schema)]
+#[deprecated]
+pub struct OldRecord {
+    pub amount: <Self as ValueType>::Value,
+    #[allow(dead_code)]
+    pub scoped: Option<<Self as ValueType>::Value>,
+}
+
+#[derive(history_api::Schema)]
+#[deprecated]
+pub struct OldTuple(pub <Self as ValueType>::Value);
+
+#[derive(history_api::Schema)]
+#[deprecated]
+pub enum OldStatus {
+    Paid(<Self as ValueType>::Value),
+}
+
+#[derive(history_api::Schema)]
+#[allow(non_camel_case_types)]
+#[allow(deprecated)]
+#[deprecated]
+pub struct old_record {
+    pub amount: u32,
+}
+
+#[allow(deprecated)]
+impl ValueType for OldRecord {
+    type Value = u32;
+}
+#[allow(deprecated)]
+impl ValueType for OldTuple {
+    type Value = u32;
+}
+#[allow(deprecated)]
+impl ValueType for OldStatus {
+    type Value = u32;
+}
+"#;
+    fixture.write("src/lib.rs", source);
+    success(&fixture.cargo(&["check", "--locked", "--offline"]));
+    success(&fixture.cargo(&["clippy", "--locked", "--offline"]));
+
+    fixture.write(
+        "src/lib.rs",
+        &format!("{source}\npub fn use_old(_: OldRecord) {{}}"),
+    );
+    failure(
+        &fixture.cargo(&["check", "--locked", "--offline"]),
+        "deprecated struct `OldRecord`",
+    );
+
+    fixture.write(
+        "src/lib.rs",
+        &format!(
+            "{}\n#[deprecated] type OldAmount = u32;",
+            source.replace(
+                "pub amount: <Self as ValueType>::Value",
+                "pub amount: OldAmount"
+            )
+        ),
+    );
+    failure(
+        &fixture.cargo(&["check", "--locked", "--offline"]),
+        "deprecated type alias `OldAmount`",
+    );
+}
+
+#[test]
 fn generated_records_and_schema_helpers_keep_authored_lint_scope() {
     let fixture = Fixture::empty();
     success(&fixture.cli(&["init", "--package", "standalone-history-consumer"]));

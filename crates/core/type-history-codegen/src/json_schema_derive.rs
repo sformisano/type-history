@@ -64,7 +64,7 @@ pub fn isolated(
             fn json_schema(#generator: &mut #support::schemars::SchemaGenerator) -> #support::schemars::Schema {
                 #module::__type_history_record_schema::<#(#types),*>(
                     #generator,
-                    &<<#name as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
+                    &<<Self as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
                 )
             }
         }
@@ -203,8 +203,8 @@ pub fn field_impl_for_derived(name: &Ident, support: &TokenStream) -> TokenStrea
                 #generator: &mut #support::schemars::SchemaGenerator,
             ) -> #support::schemars::Schema {
                 #support::apply_nested_version(
-                    <#name as #support::schemars::JsonSchema>::json_schema(#generator),
-                    &<<#name as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
+                    <Self as #support::schemars::JsonSchema>::json_schema(#generator),
+                    &<<Self as #support::ResolvedSchema>::Wire as #support::WireNode>::SHAPE,
                 )
             }
         }

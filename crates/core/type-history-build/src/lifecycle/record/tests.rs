@@ -93,6 +93,7 @@ fn run_with(
         &choices(arguments),
         &STANDALONE,
         "shop",
+        |_| false,
     )
     .unwrap()
 }
@@ -302,7 +303,10 @@ fn a_stable_name_that_two_ledgers_define_is_refused() {
     }
     let saved = ledger(&[("shop.order", 1, order(money()))]);
     let observed = ledger(&[("shop.order", 1, order(version("bank.money", 1, money())))]);
-    let refusal = record_candidate(&saved, &observed, &others, &[], &STANDALONE, "shop").unwrap();
+    let refusal = record_candidate(&saved, &observed, &others, &[], &STANDALONE, "shop", |_| {
+        false
+    })
+    .unwrap();
     assert_eq!(
         refused(refusal),
         [format!(
@@ -338,7 +342,8 @@ fn without_a_ledger_only_a_first_version_gets_a_ready_choice() {
         ],
         ..OtherLedgers::for_tests(&[])
     };
-    let refusal = record_candidate(&saved, &later, &others, &[], &STANDALONE, "shop").unwrap();
+    let refusal =
+        record_candidate(&saved, &later, &others, &[], &STANDALONE, "shop", |_| false).unwrap();
     assert!(refused(refusal)[0].contains(&format!(
         "{undefined} (/bank/type-history/schemas.json cannot be read: expected value), so"
     )));

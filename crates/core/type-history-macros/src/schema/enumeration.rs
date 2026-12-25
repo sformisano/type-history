@@ -5,7 +5,7 @@ use quote::quote;
 use syn::{Attribute, DataEnum, Error, Fields, Ident, Result};
 use type_history_codegen::{
     json_schema_derive::{isolated, isolated_field_attribute, parameter},
-    lint_attributes::{lint_attributes, scoped_field_type},
+    lint_attributes::{lint_attributes, scoped_field_type_for_owner},
     resolved_schema::enum_wire_type,
 };
 
@@ -14,6 +14,7 @@ use super::validate_attribute;
 pub(super) fn expand(
     data: &DataEnum,
     name: &Ident,
+    owner: &Ident,
     helper: &Ident,
     attributes: &[Attribute],
     support: &TokenStream,
@@ -56,7 +57,8 @@ pub(super) fn expand(
                 .map(|attribute| (*attribute).clone())
                 .collect::<Vec<_>>();
             attributes.extend(field.attrs.clone());
-            let (ty, alias) = scoped_field_type(name, index, &field.ty, &attributes);
+            let (ty, alias) =
+                scoped_field_type_for_owner(name, owner, index, &field.ty, &attributes);
             let param = parameter(index);
             params.push(param.clone());
             index += 1;
