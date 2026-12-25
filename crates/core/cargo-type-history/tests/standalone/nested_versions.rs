@@ -697,8 +697,7 @@ mod tests {
 }
 "##;
 
-#[test]
-fn a_version_owned_by_another_crate_is_compared_and_recorded() {
+fn cross_package_fixture() -> Fixture {
     let fixture = Fixture::empty();
     let member = fixture.read("Cargo.toml").replace("[workspace]\n", "");
     let member = member.split("[profile.release_child]").next().unwrap();
@@ -721,6 +720,15 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
         "[workspace]\nmembers = [\"money\", \"orders\"]\nresolver = \"2\"\n",
     );
     success(&fixture.cargo(&["generate-lockfile", "--offline"]));
+    for name in ["money", "orders"] {
+        success(&fixture.cli(&["init", "--package", name]));
+    }
+    fixture
+}
+
+#[test]
+fn a_version_owned_by_another_crate_is_compared_and_recorded() {
+    let fixture = cross_package_fixture();
     let orders = |money: &str| {
         format!(
             "use history_api::versioned;\n{}",
@@ -728,9 +736,6 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
         )
     };
     let ledger = "orders/type-history/schemas.json";
-    for name in ["money", "orders"] {
-        success(&fixture.cli(&["init", "--package", name]));
-    }
     fixture.write(
         "money/src/lib.rs",
         &format!("use history_api::versioned;\n{MONEY_V1}"),
@@ -876,6 +881,63 @@ fn a_version_owned_by_another_crate_is_compared_and_recorded() {
 const RELEASED_SOURCE: &str = include_str!("fixtures/nested-0.3.4.rs");
 /// A ledger written by release 0.3.4, which recorded no nested versions.
 const RELEASED_LEDGER: &str = include_str!("fixtures/nested-ledger-0.3.4.json");
+
+#[test]
+fn record_nested_reports_a_draft_in_an_empty_dependency_ledger() {
+    let fixture = cross_package_fixture();
+    let dependency = "money/type-history/schemas.json";
+    let ledger = "orders/type-history/schemas.json";
+    let empty = fixture.read(dependency);
+    fixture.write(
+        "money/src/lib.rs",
+        &format!("use history_api::versioned;\n{MONEY_V1}"),
+    );
+    fixture.write(
+        "orders/src/lib.rs",
+        &RELEASED_SOURCE.replace(MONEY_V1.trim(), "use money::Money;"),
+    );
+    let mut legacy: Value = serde_json::from_str(RELEASED_LEDGER).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("shop.money")
+        .unwrap();
+    let legacy = serde_json::to_string_pretty(&legacy).unwrap();
+    fixture.write(ledger, &legacy);
+
+    failure(
+        &record_nested(&fixture, "orders", &[]),
+        "no readable ledger of this or another package defines shop.money",
+    );
+    assert_eq!(fixture.read(ledger), legacy);
+    let fields = [
+        r#"shop.order V1 $["boxed"].option_value"#,
+        r#"shop.order V1 $["lines"].sequence_item["price"]"#,
+        r#"shop.order V1 $["maybe"].option_value"#,
+    ];
+    let choices = fields.map(|field| format!("{field}=shop.money V1"));
+    let output = record_nested(&fixture, "orders", &choices.each_ref().map(String::as_str));
+    success(&output);
+    let mut expected = fields
+        .map(|field| format!("orders: recorded shop.money V1 in {field} (not yet frozen)"))
+        .to_vec();
+    expected.push("orders: nested versions committed and read back".to_owned());
+    assert_eq!(stdout_lines(&output), expected);
+    assert_eq!(fixture.read(dependency), empty);
+    let mut recorded: Value = serde_json::from_str(&fixture.read(ledger)).unwrap();
+    assert_eq!(strip_recorded_versions(&mut recorded), 3);
+    assert_eq!(recorded, serde_json::from_str::<Value>(&legacy).unwrap());
+
+    let strict_check = || {
+        fixture.cargo_env(
+            &["check", "--package", "orders", "--locked", "--offline"],
+            &[("TYPE_HISTORY_REQUIRE_FROZEN", Some("1"))],
+        )
+    };
+    failure(&strict_check(), "shop.money V1 is a draft");
+    success(&fixture.cli(&["freeze", "--package", "money"]));
+    success(&strict_check());
+}
 
 #[test]
 fn a_ledger_written_by_release_0_3_4_is_recorded_once() {

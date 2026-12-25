@@ -4,15 +4,19 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
-use syn::{Attribute, File, Ident, Path, Result, Type};
+use syn::{Attribute, File, Ident, Item, Path, Result, Type};
 
 /// The supported lint attributes, in their authored order.
 pub fn lint_attributes(attributes: &[Attribute]) -> impl Iterator<Item = &Attribute> {
-    attributes.iter().filter(|attribute| {
-        ["allow", "warn", "deny"]
-            .iter()
-            .any(|name| attribute.path().is_ident(name))
-    })
+    attributes
+        .iter()
+        .filter(|attribute| is_lint_attribute(attribute))
+}
+
+pub(crate) fn is_lint_attribute(attribute: &Attribute) -> bool {
+    ["allow", "warn", "deny"]
+        .iter()
+        .any(|name| attribute.path().is_ident(name))
 }
 
 /// Reuse a field type without moving its lint allowance onto neighboring fields.
@@ -25,8 +29,9 @@ pub fn scoped_field_type(
     scoped_field_type_for_owner(record, record, index, ty, attributes)
 }
 
-// Historical helper names remain distinct while `Self` keeps its authored owner.
-pub(crate) fn scoped_field_type_for_owner(
+/// Name the helper after the record while resolving authored `Self` through the owner.
+/// The owner can be a private alias of the record.
+pub fn scoped_field_type_for_owner(
     record: &Ident,
     owner: &Ident,
     index: usize,
@@ -68,7 +73,8 @@ impl VisitMut for FieldOwner<'_> {
     }
 }
 
-/// Apply a declaration's lint scope to every emitted item that replaces it.
+/// Apply a declaration's lint scope to the emitted items that replace it.
+/// Generated imports only bring support types into scope.
 pub fn with_lints(attributes: &[Attribute], tokens: TokenStream) -> Result<TokenStream> {
     let lints = lint_attributes(attributes).collect::<Vec<_>>();
     if lints.is_empty() {
@@ -78,6 +84,9 @@ pub fn with_lints(attributes: &[Attribute], tokens: TokenStream) -> Result<Token
     Ok(file
         .items
         .iter()
-        .map(|item| quote!(#(#lints)* #item))
+        .map(|item| match item {
+            Item::Use(_) => quote!(#item),
+            _ => quote!(#(#lints)* #item),
+        })
         .collect())
 }

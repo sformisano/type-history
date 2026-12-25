@@ -9,6 +9,7 @@ use crate::transaction::{encoded, Transaction};
 use crate::workspace::{CargoMetadata, Package};
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -132,6 +133,25 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
     let candidate = match options.action {
         Action::Freeze => freeze_candidate(&before, &observed, options, contract, &package.name)?,
         Action::RecordNested => {
+            let declarations = OnceCell::new();
+            let dependency_has_draft = |name: &str| {
+                let declarations = declarations.get_or_init(|| {
+                    declared_histories(
+                        metadata
+                            .packages
+                            .iter()
+                            .filter(|other| other.id != package.id),
+                        |root| snapshot.mapped(root),
+                        |root| (ops.discover)(root, Admission::ExplicitSetup),
+                        |other| other.root().join(contract.ledger_path),
+                    )
+                });
+                // Match the declaring package's ledger by path, since package
+                // names can repeat in the dependency graph.
+                matches!(declarations.get(name).map(Vec::as_slice), Some([path])
+                    if others.ledgers.iter().any(|ledger| ledger.path == *path)
+                        && snapshot.mapped(path).is_ok_and(|captured| captured.is_file()))
+            };
             match record::record_candidate(
                 &before,
                 &observed,
@@ -139,6 +159,7 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
                 &options.choose,
                 contract,
                 &package.name,
+                dependency_has_draft,
             )? {
                 record::Recording::Refused(lines) => {
                     for line in &lines {
@@ -186,6 +207,7 @@ pub fn execute<M: Clone + Eq + Serialize + DeserializeOwned>(
                     .filter(|other| other.id != package.id),
                 |root| snapshot.mapped(root),
                 |root| (ops.discover)(root, Admission::ExplicitSetup),
+                |other| other.name.clone(),
             );
             order = freeze_order(&before, &candidate, &observed, &others, &declared, reset);
         }
@@ -303,12 +325,13 @@ fn read_other_ledgers<'a, M: Clone + Eq + Serialize + DeserializeOwned>(
 
 /// The other local packages that declare each stable name, read from their
 /// captured source. A package whose source cannot be discovered declares none.
-fn declared_histories<'a, M>(
+fn declared_histories<'a, M, Owner>(
     packages: impl IntoIterator<Item = &'a Package>,
     mapped: impl Fn(&Path) -> Result<PathBuf>,
     discover: impl Fn(&Path) -> Result<PackageInventory<M>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut declared = BTreeMap::<String, Vec<String>>::new();
+    identify: impl Fn(&Package) -> Owner,
+) -> BTreeMap<String, Vec<Owner>> {
+    let mut declared = BTreeMap::<String, Vec<Owner>>::new();
     for other in packages.into_iter().filter(|other| other.source.is_none()) {
         let inventory = other
             .root()
@@ -321,7 +344,7 @@ fn declared_histories<'a, M>(
             declared
                 .entry(declaration.stable_name)
                 .or_default()
-                .push(other.name.clone());
+                .push(identify(other));
         }
     }
     declared

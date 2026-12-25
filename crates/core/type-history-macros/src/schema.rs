@@ -3,11 +3,14 @@
 mod enumeration;
 mod tuple;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
-use syn::{Attribute, Data, DeriveInput, Error, Fields, FieldsNamed, Ident, Result, Visibility};
+use syn::{
+    Attribute, Data, DeriveInput, Error, Fields, FieldsNamed, File, Ident, Item, Result, Type,
+    Visibility,
+};
 use type_history_codegen::{
-    lint_attributes::{scoped_field_type, with_lints},
+    lint_attributes::{scoped_field_type_for_owner, with_lints},
     NamedField,
 };
 
@@ -25,15 +28,38 @@ pub(super) fn expand(input: DeriveInput) -> Result<TokenStream> {
     let name = &input.ident;
     let visibility = &input.vis;
     let helper = format_ident!("__TypeHistory{}Schema", name);
+    let deprecated_owner = input
+        .attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("deprecated"))
+        .then(|| {
+            // Encode the name so the alias is camel case even when its owner is not.
+            let encoded: String = name
+                .to_string()
+                .bytes()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format_ident!(
+                "__TypeHistorySchemaOwner{encoded}",
+                span = Span::mixed_site()
+            )
+        });
+    let owner = deprecated_owner.as_ref().unwrap_or(name);
     let implementation = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(fields) => {
-                let (wire, declaration) = record(fields, name, &input.attrs, &support)?;
+                let (wire, declaration) = record(fields, name, owner, &input.attrs, &support)?;
                 nominal(name, visibility, &wire, &declaration, &support)
             }
-            Fields::Unnamed(fields) => {
-                tuple::expand(fields, name, visibility, &helper, &input.attrs, &support)?
-            }
+            Fields::Unnamed(fields) => tuple::expand(
+                fields,
+                name,
+                owner,
+                visibility,
+                &helper,
+                &input.attrs,
+                &support,
+            )?,
             Fields::Unit => {
                 return Err(Error::new_spanned(
                     &input,
@@ -43,7 +69,7 @@ pub(super) fn expand(input: DeriveInput) -> Result<TokenStream> {
         },
         Data::Enum(data) => {
             let (wire, declaration) =
-                enumeration::expand(data, name, &helper, &input.attrs, &support)?;
+                enumeration::expand(data, name, owner, &helper, &input.attrs, &support)?;
             nominal(name, visibility, &wire, &declaration, &support)
         }
         Data::Union(_) => {
@@ -53,7 +79,36 @@ pub(super) fn expand(input: DeriveInput) -> Result<TokenStream> {
             ));
         }
     };
-    with_lints(&input.attrs, implementation)
+    let implementation = with_lints(&input.attrs, implementation)?;
+    if let Some(owner) = deprecated_owner {
+        alias_deprecated_owner(name, &owner, implementation)
+    } else {
+        Ok(implementation)
+    }
+}
+
+// Name the deprecated owner once under a lint allowance. Authored field types
+// used by the same impls keep their own lint scope.
+fn alias_deprecated_owner(
+    name: &Ident,
+    owner: &Ident,
+    implementation: TokenStream,
+) -> Result<TokenStream> {
+    let mut implementation: File = syn::parse2(implementation)?;
+    for item in &mut implementation.items {
+        let Item::Impl(item) = item else { continue };
+        let Type::Path(target) = item.self_ty.as_mut() else {
+            continue;
+        };
+        if target.qself.is_none() && target.path.is_ident(name) {
+            target.path = owner.clone().into();
+        }
+    }
+    Ok(quote! {
+        #[allow(deprecated)]
+        type #owner = #name;
+        #implementation
+    })
 }
 
 fn nominal(
@@ -83,6 +138,7 @@ fn nominal(
 fn record(
     fields: &FieldsNamed,
     name: &Ident,
+    owner: &Ident,
     attributes: &[Attribute],
     support: &TokenStream,
 ) -> Result<(TokenStream, TokenStream)> {
@@ -95,7 +151,8 @@ fn record(
         .iter()
         .enumerate()
         .map(|(index, field)| {
-            let (ty, declaration) = scoped_field_type(name, index, &field.ty, &field.attrs);
+            let (ty, declaration) =
+                scoped_field_type_for_owner(name, owner, index, &field.ty, &field.attrs);
             field_aliases.push(declaration);
             NamedField {
                 name: field.ident.clone().expect("named field"),

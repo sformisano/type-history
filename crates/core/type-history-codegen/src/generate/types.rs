@@ -4,7 +4,7 @@
 
 use crate::{
     input::{payload_attribute, redaction_field_attribute},
-    lint_attributes::{lint_attributes, scoped_field_type_for_owner},
+    lint_attributes::{is_lint_attribute, lint_attributes, scoped_field_type_for_owner},
     model::NamedField,
 };
 use proc_macro2::TokenStream;
@@ -165,6 +165,7 @@ pub(super) fn generate(
         .input
         .attributes
         .iter()
+        .filter(|attribute| !is_lint_attribute(attribute))
         .filter(|attribute| !native || !payload_attribute(attribute));
     Ok((
         quote! {

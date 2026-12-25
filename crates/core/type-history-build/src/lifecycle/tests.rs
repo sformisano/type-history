@@ -793,7 +793,12 @@ fn declared_histories_are_read_from_the_captured_source_of_local_packages() {
     let captured = |package: &Package| mapped(package.root()).unwrap();
     assert_eq!(discover(&captured(&plain)).unwrap().declarations.len(), 0);
     assert!(discover(&captured(&binary)).is_err());
-    let declared = super::declared_histories([&bank, &registry, &plain, &binary], mapped, discover);
+    let declared = super::declared_histories(
+        [&bank, &registry, &plain, &binary],
+        mapped,
+        discover,
+        |other| other.name.clone(),
+    );
     assert_eq!(
         declared,
         BTreeMap::from([("bank.money".to_owned(), vec!["bank".to_owned()])])

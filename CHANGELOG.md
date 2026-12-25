@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- Preserve record-level lint allowances on generated schema items without duplicating them on current-version aliases or applying them to generated imports.
+- Let deprecated supporting types derive `Schema` under `deny(deprecated)` while preserving warnings on authored uses of deprecated types.
+- Report `(not yet frozen)` when an explicit `record-nested` choice records a draft from a local dependency whose ledger has no entry for that history.
+
+Upgrading from 0.4.0 needs no ledger changes. Update the CLI and the library crates together.
+
 ## 0.4.0
 
 - Reject type attributes that the `Schema` derive cannot check. An attribute macro below `#[derive(Schema)]`, such as `#[serde_as]`, could change the Serde format after the schema was recorded, while builds and `check` passed. Place attribute macros above the derive. A supporting type now accepts only `#[serde(deny_unknown_fields)]`, documentation, lints, derives, `deprecated`, `must_use`, `non_exhaustive`, `repr`, `rustfmt` and `clippy` tool attributes, and Redactable helpers. Another derive's helper attribute is accepted on fields and variants, and rejected on the type.
